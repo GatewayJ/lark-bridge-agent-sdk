@@ -578,6 +578,8 @@ func (s *Service) Handle(ctx context.Context, req Request) (Response, error) {
 	}
 
 	switch cmd {
+	case "/compact":
+		return s.handleCompact(ctx, req)
 	case "/new", "/reset":
 		return s.handleNew(ctx, req)
 	case "/cd":
@@ -2756,6 +2758,7 @@ func (s *Service) handleHelp(req Request) Response {
 
 func supportedHelpCommands() []HelpCommand {
 	return []HelpCommand{
+		{Command: "/compact", Description: "压缩当前 Codex 会话并保留会话 ID", Supported: true},
 		{Command: "/new", Description: "清空当前 scope 的会话", Supported: true},
 		{Command: "/new chat [name]", Description: "新建群和新会话并邀请当前发送者", Supported: true},
 		{Command: "/reset", Description: "清空当前 scope 的会话", Supported: true},

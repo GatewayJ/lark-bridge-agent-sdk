@@ -147,6 +147,24 @@ func (e *Executor) ActiveScopes() []string {
 }
 
 func (e *Executor) Submit(ctx context.Context, input SubmitRunInput) (*RunExecution, error) {
+	return e.submit(ctx, input, e.agentRun)
+}
+
+func (e *Executor) agentRun(ctx context.Context, opts agentport.AgentRunOptions) (agentport.AgentRun, error) {
+	return e.agent.Run(ctx, opts)
+}
+
+// Compact shares the scope reservation, process pool and cancellation lifecycle
+// used by normal runs.
+func (e *Executor) Compact(ctx context.Context, input SubmitRunInput) (*RunExecution, error) {
+	compactor, ok := e.agent.(agentport.SessionCompactor)
+	if !ok {
+		return nil, spawnFailed(SpawnFailedAgentPrepare, "agent does not support session compaction", nil)
+	}
+	return e.submit(ctx, input, compactor.Compact)
+}
+
+func (e *Executor) submit(ctx context.Context, input SubmitRunInput, start func(context.Context, agentport.AgentRunOptions) (agentport.AgentRun, error)) (*RunExecution, error) {
 	startedAt := e.now()
 	if e.agent == nil {
 		return nil, spawnFailed(SpawnFailedAgentSpawn, "agent is required", nil)
@@ -205,7 +223,7 @@ func (e *Executor) Submit(ctx context.Context, input SubmitRunInput) (*RunExecut
 		return nil, reject(RunRejectedReconnectInProgress, pauseReason(e.activeRuns))
 	}
 
-	run, err := e.agent.Run(ctx, runOptions)
+	run, err := start(ctx, runOptions)
 	if err != nil {
 		releaseBoth()
 		return nil, spawnFailed(SpawnFailedAgentSpawn, "agent spawn failed", err)

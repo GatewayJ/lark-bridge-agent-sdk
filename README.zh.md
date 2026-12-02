@@ -114,3 +114,14 @@ deny-by-default 处理。带环境变量、信号处理和 owner/allowed users �
 ```sh
 go test ./...
 ```
+
+## 压缩 Codex 会话
+
+在需要压缩的机器人会话中发送 `/compact`。bridge 使用 Codex app-server
+恢复当前会话并请求原生历史压缩，收到压缩完成和 turn 完成事件后回复结果。
+后续消息继续使用相同的会话 ID。
+
+此指令需要 Codex 支持 `thread/compact/start`，使用配置中的 Codex 程序和
+home，并遵守现有进程数量限制。当前会话有任务运行时会提示等待，运行中的
+压缩可以使用 `/stop` 取消。没有会话、Agent 或 API 不支持、执行失败以及
+超过十分钟的情况都会返回提示。`/help` 中可以查看此指令。

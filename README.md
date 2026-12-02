@@ -103,3 +103,16 @@ version with environment variables and signal handling, see
 ```sh
 go test ./...
 ```
+
+## Compact a Codex conversation
+
+Send `/compact` to the bot in the conversation you want to compact. The bridge
+resumes that conversation through Codex app-server and requests native history
+compaction. It confirms success after the compaction item and turn finish,
+retaining the same thread ID for subsequent messages.
+
+The command requires a Codex version that supports `thread/compact/start`.
+It uses the configured Codex binary and home, shares the normal process limit,
+and rejects requests while the same conversation is busy. `/stop` cancels a
+running compaction. Missing sessions, unsupported agents or APIs, failures, and
+the ten-minute timeout produce an explicit response. `/help` lists the command.

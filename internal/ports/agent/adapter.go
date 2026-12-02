@@ -40,6 +40,11 @@ type AgentAdapter interface {
 	Run(ctx context.Context, opts AgentRunOptions) (AgentRun, error)
 }
 
+// SessionCompactor compacts an existing session through the agent's native API.
+type SessionCompactor interface {
+	Compact(ctx context.Context, opts AgentRunOptions) (AgentRun, error)
+}
+
 type AgentBotIdentity struct {
 	OpenID string `json:"openId"`
 	Name   string `json:"name,omitempty"`

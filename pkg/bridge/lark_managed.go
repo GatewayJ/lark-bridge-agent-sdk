@@ -544,7 +544,7 @@ func (i *managedLarkIntake) handleMessage(ctx context.Context, event appintake.N
 	i.refreshKnownChatsForCommand(ctx, msg.Content)
 	commandOptions := i.currentCommandOptions()
 	commandOptions.GlobalIdleTimeout = runtimeConfig.idleTimeout
-	response, err := i.client.HandleCommandWithProfile(ctx, CommandRequest{
+	commandRequest := CommandRequest{
 		CommandText: msg.Content,
 		ScopeID:     event.Scope.Key,
 		ChatID:      msg.ChatID,
@@ -555,7 +555,20 @@ func (i *managedLarkIntake) handleMessage(ctx context.Context, event appintake.N
 		WorkingDir:  i.cwdFor(event.Scope.Key),
 		Access:      decision,
 		Mentions:    managedCommandMentions(msg.Mentions),
-	}, commandOptions, runtimeConfig.profile)
+	}
+	if fields := strings.Fields(msg.Content); len(fields) > 0 && fields[0] == "/compact" {
+		i.startManagedTask(func(taskCtx context.Context) {
+			response, err := i.client.HandleCommandWithProfile(taskCtx, commandRequest, commandOptions, runtimeConfig.profile)
+			if err == nil {
+				err = i.sendCommandResponse(taskCtx, msg, event.Scope, response)
+			}
+			if err != nil {
+				i.recordError(taskCtx, err, map[string]any{"phase": "managed_compact", "scope": event.Scope.Key})
+			}
+		})
+		return nil
+	}
+	response, err := i.client.HandleCommandWithProfile(ctx, commandRequest, commandOptions, runtimeConfig.profile)
 	if err != nil {
 		i.recordError(ctx, err, map[string]any{"phase": "managed_command", "scope": event.Scope.Key})
 		return nil
