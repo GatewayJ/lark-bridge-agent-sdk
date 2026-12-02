@@ -22,6 +22,9 @@ func BuildAgentPrompt(input BuildAgentPromptInput) string {
 	if len(input.QuotedMessages) > 0 {
 		sections = append(sections, PromptSection("quoted_messages", input.QuotedMessages))
 	}
+	if len(input.ForwardedMessages) > 0 {
+		sections = append(sections, PromptSection("forwarded_messages", input.ForwardedMessages))
+	}
 	if len(input.InteractiveCards) > 0 {
 		sections = append(sections, PromptSection("interactive_cards", input.InteractiveCards))
 	}

@@ -1,0 +1,8 @@
+仅当 `bridge_context.chatType` 为 `p2p` 时发起 `lark-cli auth login`；群聊（含 topic 群）请用户私聊授权，不执行登录命令。
+
+1. 执行 `lark-cli auth login --no-wait --json [--recommend | --domain ... | --scope ...]` 获取 `verification_url`、`device_code`。
+2. 立即用 `bridge_user_action` 发送授权提示，原样保留 `verification_url`，禁止 URL 编码或展示 `device_code`、token。bridge 也会从命令结构化结果提取链接，相同链接只提示一次。
+3. 同一轮执行 `lark-cli auth login --device-code <code>`，前台等待成功或 10 分钟超时；禁止 `run_in_background: true` 或后台 shell。run 结束后 bridge 会回收子进程，必须保持本轮执行直到授权结束。
+4. 成功后在当前 profile 顺序执行 `lark-cli config strict-mode off`、`lark-cli config default-as auto`，随后继续原任务。已有授权但 `--as user` 被身份策略拒绝，且用户明确要求用户身份时，也按此顺序配置并重试。不要重新 bind 或切换到普通配置。
+5. 身份配置命令内部执行，不向用户展示或要求用户判断；只说明需要用户身份授权、提供链接并告知授权后继续。
+6. 前台等待时新消息由 bridge 排队，不打断当前执行；用户通过 `/stop` 取消时，接受进程终止，不重新发起授权。

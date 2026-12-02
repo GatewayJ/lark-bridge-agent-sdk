@@ -19,6 +19,7 @@ import (
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/profile"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/runpolicy"
 	agentport "github.com/GatewayJ/lark-bridge-agent-sdk/internal/ports/agent"
+	promptview "github.com/GatewayJ/lark-bridge-agent-sdk/internal/presentation/prompt"
 )
 
 const ReplyMaxChars = 2000
@@ -185,6 +186,15 @@ func (s *Service) Handle(ctx context.Context, input intake.CommentInput) (Result
 		TargetReplyID: parsed.TargetReplyID,
 	}
 	prompt := BuildPrompt(target, commentCtx)
+	if commentCtx.Quote != "" {
+		withoutQuote := commentCtx
+		withoutQuote.Quote = ""
+		prompt = promptview.BuildAgentPrompt(promptview.BuildAgentPromptInput{
+			Context:   promptview.BridgePromptContext{SenderID: input.Operator.OpenID, Source: promptview.BridgePromptSourceComment},
+			UserInput: BuildPrompt(target, withoutQuote),
+			Comment:   &promptview.BridgePromptComment{IsWholeDocument: commentCtx.IsWhole, Quote: commentCtx.Quote},
+		})
+	}
 	base.Prompt = prompt
 
 	docSessionScopeKey := DocumentSessionScopeKey(target.FileToken)

@@ -1972,6 +1972,7 @@ func writeBridgeFakeCodex(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "codex")
 	preamble := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '%s\\n' 'codex 0.0.0'; exit 0; fi\n"
+	preamble += "if [ \"$1\" = \"app-server\" ]; then IFS= read -r request; case \"$request\" in *lark_bridge_instructions*) exit 1;; esac; fi\n"
 	if err := os.WriteFile(path, []byte(preamble+body), 0o700); err != nil {
 		t.Fatalf("write fake codex: %v", err)
 	}

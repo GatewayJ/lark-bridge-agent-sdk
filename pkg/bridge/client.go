@@ -22,27 +22,28 @@ var ErrNilClient = errors.New("bridge client is nil")
 var ErrUntrustedAccessDecision = errors.New("bridge allow access decisions must come from Client.EvaluateAccess")
 
 type CodexClientOptions struct {
-	Binary             string
-	ProfileStateDir    string
-	DefaultWorkingDir  string
-	SessionStorePath   string
-	SessionCatalogPath string
-	Logger             Logger
-	MaxProcesses       int
-	DefaultAccess      AccessMode
-	MaxAccess          AccessMode
-	AllowedUsers       []string
-	AllowedChats       []string
-	Admins             []string
-	RequireMention     *bool
-	CodexHome          string
-	InheritCodexHome   *bool
-	IgnoreUserConfig   bool
-	IgnoreRules        *bool
-	LarkChannelEnv     map[string]string
-	AdditionalEnv      map[string]string
-	BotOpenID          string
-	BotName            string
+	Binary                string
+	ProfileStateDir       string
+	PromptContextMaxBytes int
+	DefaultWorkingDir     string
+	SessionStorePath      string
+	SessionCatalogPath    string
+	Logger                Logger
+	MaxProcesses          int
+	DefaultAccess         AccessMode
+	MaxAccess             AccessMode
+	AllowedUsers          []string
+	AllowedChats          []string
+	Admins                []string
+	RequireMention        *bool
+	CodexHome             string
+	InheritCodexHome      *bool
+	IgnoreUserConfig      bool
+	IgnoreRules           *bool
+	LarkChannelEnv        map[string]string
+	AdditionalEnv         map[string]string
+	BotOpenID             string
+	BotName               string
 }
 
 type Client struct {
@@ -111,15 +112,16 @@ func NewCodexClient(options CodexClientOptions) (*Client, error) {
 		IgnoreUserConfig: options.IgnoreUserConfig,
 	}
 	adapter := codexcli.New(codexcli.Options{
-		Binary:           options.Binary,
-		ProfileStateDir:  options.ProfileStateDir,
-		CodexHome:        options.CodexHome,
-		InheritCodexHome: options.InheritCodexHome,
-		IgnoreUserConfig: options.IgnoreUserConfig,
-		IgnoreRules:      options.IgnoreRules,
-		LarkChannelEnv:   options.LarkChannelEnv,
-		AdditionalEnv:    options.AdditionalEnv,
-		Logger:           options.Logger,
+		Binary:                options.Binary,
+		ProfileStateDir:       options.ProfileStateDir,
+		PromptContextMaxBytes: options.PromptContextMaxBytes,
+		CodexHome:             options.CodexHome,
+		InheritCodexHome:      options.InheritCodexHome,
+		IgnoreUserConfig:      options.IgnoreUserConfig,
+		IgnoreRules:           options.IgnoreRules,
+		LarkChannelEnv:        options.LarkChannelEnv,
+		AdditionalEnv:         options.AdditionalEnv,
+		Logger:                options.Logger,
 	})
 	if options.BotOpenID != "" {
 		adapter.SetBotIdentity(agentport.AgentBotIdentity{

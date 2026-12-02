@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/permissions"
@@ -15,13 +16,14 @@ const (
 )
 
 type BuildExecArgsInput struct {
-	CWD               string
-	Sandbox           SandboxMode
-	ThreadID          string
-	Images            []string
-	IgnoreUserConfig  bool
-	IgnoreRules       *bool
-	OutputLastMessage string
+	CWD                   string
+	Sandbox               SandboxMode
+	ThreadID              string
+	Images                []string
+	IgnoreUserConfig      bool
+	IgnoreRules           *bool
+	OutputLastMessage     string
+	DeveloperInstructions *string
 }
 
 func BuildExecArgs(input BuildExecArgsInput) ([]string, error) {
@@ -36,6 +38,10 @@ func BuildExecArgs(input BuildExecArgsInput) ([]string, error) {
 		"approval_policy=\"never\"",
 		"-c",
 		"shell_environment_policy.inherit=\"all\"",
+	}
+	if input.DeveloperInstructions != nil {
+		value, _ := json.Marshal(*input.DeveloperInstructions)
+		globalFlags = append(globalFlags, "-c", "developer_instructions="+string(value))
 	}
 	if input.IgnoreUserConfig {
 		globalFlags = append(globalFlags, "--ignore-user-config")

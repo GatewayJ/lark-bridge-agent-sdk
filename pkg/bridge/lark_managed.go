@@ -1069,7 +1069,15 @@ func (i *managedLarkIntake) buildMessagePrompt(ctx context.Context, messages []a
 			identity = got
 		}
 	}
-	// CLI adapter 为每轮加入完整运行规则。
+	userMessages := append([]appintake.MessageInput(nil), messages...)
+	var forwarded []BridgePromptQuotedMessage
+	for idx, msg := range messages {
+		if msg.RawContentType == "merge_forward" && msg.Content != "" {
+			forwarded = append(forwarded, BridgePromptQuotedMessage{MessageID: msg.MessageID, SenderID: msg.Sender.OpenID, SenderName: msg.Sender.Name, RawContentType: msg.RawContentType, Content: msg.Content})
+			userMessages[idx].Content = "合并转发内容见 forwarded_messages。"
+		}
+	}
+	// CLI adapter 提供运行规则，并控制附加内容的篇幅。
 	return BuildAgentPromptRaw(BuildAgentPromptInput{
 		Context: BridgePromptContext{
 			ChatID:     first.ChatID,
@@ -1083,10 +1091,11 @@ func (i *managedLarkIntake) buildMessagePrompt(ctx context.Context, messages []a
 			Mentions:   managedPromptMentions(messages, identity.OpenID),
 			Source:     BridgePromptSourceIM,
 		},
-		UserInput:        managedUserInput(messages),
-		QuotedMessages:   quotes,
-		InteractiveCards: managedPromptInteractiveCards(messages),
-		Attachments:      managedPromptAttachments(attachments),
+		UserInput:         managedUserInput(userMessages),
+		QuotedMessages:    quotes,
+		ForwardedMessages: forwarded,
+		InteractiveCards:  managedPromptInteractiveCards(messages),
+		Attachments:       managedPromptAttachments(attachments),
 	})
 }
 

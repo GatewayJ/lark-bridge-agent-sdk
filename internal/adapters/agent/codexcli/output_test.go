@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -42,6 +43,9 @@ exit `+tc.exit)
 			}
 			events := collectEvents(t, run)
 			prompt := readFile(t, filepath.Join(cwd, "prompt.txt"))
+			for _, match := range regexp.MustCompile(`"([^"\n]+/(cards|oauth)\.txt)"`).FindAllStringSubmatch(prompt, -1) {
+				prompt += readFile(t, match[1])
+			}
 			for _, rule := range []string{"bridge_context.chatType", "bridge_token", "bridge_user_action", "LARK_CHANNEL_PROFILE", "lark-cli auth login --device-code"} {
 				if !strings.Contains(prompt, rule) {
 					t.Fatalf("missing current rule %q", rule)

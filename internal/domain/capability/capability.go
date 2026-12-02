@@ -19,8 +19,9 @@ const (
 type PromptInjectionMode string
 
 const (
-	PromptInjectionAppendSystemPrompt PromptInjectionMode = "append-system-prompt"
-	PromptInjectionStdinPrefix        PromptInjectionMode = "stdin-prefix"
+	PromptInjectionAppendSystemPrompt    PromptInjectionMode = "append-system-prompt"
+	PromptInjectionStdinPrefix           PromptInjectionMode = "stdin-prefix"
+	PromptInjectionDeveloperInstructions PromptInjectionMode = "developer-instructions"
 )
 
 type Callback struct {
@@ -67,7 +68,7 @@ func Codex(maxAccess permissions.AccessMode, systemPrompt string) Capability {
 	return Capability{
 		AgentID:               IDCodex,
 		SessionKind:           SessionKindCodex,
-		PromptInjection:       PromptInjectionStdinPrefix,
+		PromptInjection:       PromptInjectionDeveloperInstructions,
 		SystemPrompt:          systemPrompt,
 		SupportsNativeHistory: false,
 		Callback: Callback{
