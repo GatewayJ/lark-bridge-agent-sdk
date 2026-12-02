@@ -41,7 +41,7 @@ func TestCompactProtocolRequiresCompletedCompaction(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests bytes.Buffer
-			err := compactProtocol(&requests, strings.NewReader(tc.messages), agentport.AgentRunOptions{ThreadID: "thread-1", CWD: "/work"})
+			err := compactProtocol(&requests, strings.NewReader(tc.messages), agentport.AgentRunOptions{ThreadID: "thread-1", CWD: "/work"}, nil)
 			if tc.wantError == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -55,7 +55,7 @@ func TestCompactProtocolRequiresCompletedCompaction(t *testing.T) {
 
 func TestCompactProtocolResumesExistingThreadWithoutPrompt(t *testing.T) {
 	var requests bytes.Buffer
-	err := compactProtocol(&requests, strings.NewReader(compactHandshake+compactAck+compactItem+compactDone), agentport.AgentRunOptions{ThreadID: "thread-1", CWD: "/work", Sandbox: "read-only"})
+	err := compactProtocol(&requests, strings.NewReader(compactHandshake+compactAck+compactItem+compactDone), agentport.AgentRunOptions{ThreadID: "thread-1", CWD: "/work", Sandbox: "read-only"}, stringPtr("USER_RULES\nBRIDGE_RULES"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestCompactProtocolResumesExistingThreadWithoutPrompt(t *testing.T) {
 		if request.Method != method {
 			t.Fatalf("method = %s, want %s", request.Method, method)
 		}
-		if method == "thread/resume" && (request.Params["threadId"] != "thread-1" || request.Params["cwd"] != "/work" || request.Params["sandbox"] != "read-only") {
+		if method == "thread/resume" && (request.Params["threadId"] != "thread-1" || request.Params["cwd"] != "/work" || request.Params["sandbox"] != "read-only" || request.Params["developerInstructions"] != "USER_RULES\nBRIDGE_RULES") {
 			t.Fatalf("resume params = %#v", request.Params)
 		}
 	}

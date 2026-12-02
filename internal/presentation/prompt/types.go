@@ -74,11 +74,12 @@ type BridgePromptAttachment struct {
 }
 
 type BuildAgentPromptInput struct {
-	Context          BridgePromptContext
-	Instructions     []string
-	UserInput        string
-	QuotedMessages   []BridgePromptQuotedMessage
-	InteractiveCards []BridgePromptInteractiveCard
-	Comment          *BridgePromptComment
-	Attachments      []BridgePromptAttachment
+	Context           BridgePromptContext
+	Instructions      []string
+	UserInput         string
+	QuotedMessages    []BridgePromptQuotedMessage
+	ForwardedMessages []BridgePromptQuotedMessage
+	InteractiveCards  []BridgePromptInteractiveCard
+	Comment           *BridgePromptComment
+	Attachments       []BridgePromptAttachment
 }

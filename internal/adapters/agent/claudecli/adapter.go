@@ -15,6 +15,7 @@ import (
 	"time"
 
 	agentpreflight "github.com/GatewayJ/lark-bridge-agent-sdk/internal/adapters/agent/preflight"
+	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/adapters/agent/promptcontext"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/compat/agentoutput"
 	agentport "github.com/GatewayJ/lark-bridge-agent-sdk/internal/ports/agent"
 	promptport "github.com/GatewayJ/lark-bridge-agent-sdk/internal/presentation/prompt"
@@ -28,16 +29,20 @@ const (
 )
 
 type Options struct {
-	Binary         string
-	StopGrace      time.Duration
-	LarkChannelEnv map[string]string
-	AdditionalEnv  map[string]string
+	Binary                string
+	ProfileStateDir       string
+	PromptContextMaxBytes int
+	StopGrace             time.Duration
+	LarkChannelEnv        map[string]string
+	AdditionalEnv         map[string]string
 }
 
 type Adapter struct {
-	binary    string
-	stopGrace time.Duration
-	env       map[string]string
+	binary                string
+	profileStateDir       string
+	promptContextMaxBytes int
+	stopGrace             time.Duration
+	env                   map[string]string
 
 	mu          sync.RWMutex
 	botIdentity *agentport.AgentBotIdentity
@@ -61,9 +66,11 @@ func New(opts Options) *Adapter {
 	}
 
 	return &Adapter{
-		binary:    binary,
-		stopGrace: stopGrace,
-		env:       env,
+		binary:                binary,
+		profileStateDir:       opts.ProfileStateDir,
+		promptContextMaxBytes: opts.PromptContextMaxBytes,
+		stopGrace:             stopGrace,
+		env:                   env,
 	}
 }
 
@@ -126,10 +133,14 @@ func (a *Adapter) Run(ctx context.Context, opts agentport.AgentRunOptions) (agen
 		return nil, errors.New("cwd is required for ClaudeAdapter.run")
 	}
 
+	prepared, err := promptcontext.Prepare(promptcontext.Options{ProfileStateDir: a.profileStateDir, CWD: opts.CWD, Prompt: opts.Prompt, Identity: a.promptIdentity(), MaxContextBytes: a.promptContextMaxBytes})
+	if err != nil {
+		prepared = promptcontext.Result{Prompt: opts.Prompt, Instructions: promptport.BuildBridgeSystemPrompt(a.promptIdentity())}
+	}
 	args, err := BuildArgs(BuildArgsInput{
-		Prompt:         opts.Prompt,
+		Prompt:         prepared.Prompt,
 		PermissionMode: opts.PermissionMode,
-		SystemPrompt:   promptport.BuildBridgeSystemPrompt(a.promptIdentity()),
+		SystemPrompt:   prepared.Instructions,
 		SessionID:      opts.SessionID,
 		Model:          opts.Model,
 	})

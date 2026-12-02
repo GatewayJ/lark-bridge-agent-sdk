@@ -303,6 +303,19 @@ func (e *Executor) observeRunEvents(source <-chan agentport.AgentEvent, logger L
 	go func() {
 		defer close(out)
 		for event := range source {
+			if event.Type == agentport.EventUsage {
+				fields := cloneRunFields(dimensions)
+				if event.InputTokens != nil {
+					fields["inputTokens"] = *event.InputTokens
+				}
+				if event.CachedInputTokens != nil {
+					fields["cachedInputTokens"] = *event.CachedInputTokens
+				}
+				if event.OutputTokens != nil {
+					fields["outputTokens"] = *event.OutputTokens
+				}
+				logger.Info("run.usage", fields)
+			}
 			if event.Type == agentport.EventDone {
 				fields := cloneRunFields(dimensions)
 				fields["result"] = string(event.TerminationReason)

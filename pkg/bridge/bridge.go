@@ -332,6 +332,7 @@ func buildBridgeClient(paths apppaths.Paths, opts Options) (*Client, error) {
 	}
 	if opts.ClaudeClient != nil {
 		copied := *opts.ClaudeClient
+		copied.ProfileStateDir = firstNonEmptyBridge(copied.ProfileStateDir, paths.ProfileDir)
 		if copied.Logger == nil {
 			copied.Logger = opts.Logger
 		}

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"time"
 
+	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/adapters/agent/promptcontext"
 	compatcodex "github.com/GatewayJ/lark-bridge-agent-sdk/internal/compat/codex"
 	agentport "github.com/GatewayJ/lark-bridge-agent-sdk/internal/ports/agent"
 )
@@ -26,6 +27,17 @@ func (a *Adapter) Compact(ctx context.Context, opts agentport.AgentRunOptions) (
 	}
 	env, err := a.envOverrides()
 	if err != nil {
+		return nil, err
+	}
+	var instructions *string
+	prepared, prepareErr := promptcontext.Prepare(promptcontext.Options{ProfileStateDir: a.profileStateDir, CWD: opts.CWD, Identity: a.promptIdentity()})
+	if prepareErr == nil {
+		if existing, err := a.developerInstructions(ctx, opts.CWD, mergeEnv(os.Environ(), env)); err == nil {
+			merged := mergeInstructions(existing, prepared.Instructions)
+			instructions = &merged
+		}
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	cmd := exec.Command(a.binary, "app-server", "--listen", "stdio://")
@@ -56,11 +68,11 @@ func (a *Adapter) Compact(ctx context.Context, opts agentport.AgentRunOptions) (
 		stderrDone: make(chan struct{}), stopGrace: a.stopGrace,
 	}
 	go run.captureStderr(stderr)
-	go run.streamCompact(ctx, stdin, stdout, opts)
+	go run.streamCompact(ctx, stdin, stdout, opts, instructions)
 	return run, nil
 }
 
-func (r *processRun) streamCompact(ctx context.Context, stdin io.WriteCloser, stdout io.Reader, opts agentport.AgentRunOptions) {
+func (r *processRun) streamCompact(ctx context.Context, stdin io.WriteCloser, stdout io.Reader, opts agentport.AgentRunOptions, instructions *string) {
 	defer close(r.events)
 	defer close(r.done)
 	compactCtx, cancel := context.WithTimeout(ctx, compactTimeout)
@@ -68,7 +80,7 @@ func (r *processRun) streamCompact(ctx context.Context, stdin io.WriteCloser, st
 	stopCancellation := context.AfterFunc(compactCtx, func() { _ = killProcess(r.cmd.Process) })
 	defer stopCancellation()
 
-	err := compactProtocol(stdin, stdout, opts)
+	err := compactProtocol(stdin, stdout, opts, instructions)
 	_ = stdin.Close()
 	// Allow app-server to flush the thread and shut down after stdin EOF.
 	forceExit := time.AfterFunc(r.stopGrace, func() { _ = killProcess(r.cmd.Process) })
@@ -123,7 +135,7 @@ type compactMessage struct {
 
 // compactProtocol waits for the compaction item and its successful turn. The
 // thread/compact/start response only acknowledges that the request was queued.
-func compactProtocol(stdin io.Writer, stdout io.Reader, opts agentport.AgentRunOptions) error {
+func compactProtocol(stdin io.Writer, stdout io.Reader, opts agentport.AgentRunOptions, instructions *string) error {
 	encoder := json.NewEncoder(stdin)
 	send := func(id int, method string, params any) error {
 		return encoder.Encode(map[string]any{"id": id, "method": method, "params": params})
@@ -167,6 +179,9 @@ func compactProtocol(stdin io.Writer, stdout io.Reader, opts agentport.AgentRunO
 					return err
 				}
 				params := map[string]any{"threadId": opts.ThreadID, "cwd": opts.CWD, "excludeTurns": true, "approvalPolicy": "never"}
+				if instructions != nil {
+					params["developerInstructions"] = *instructions
+				}
 				if opts.Sandbox != "" {
 					params["sandbox"] = opts.Sandbox
 				}

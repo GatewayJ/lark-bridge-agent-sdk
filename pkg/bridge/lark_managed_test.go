@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/adapters/agent/promptcontext"
 	appcot "github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/cotpresenter"
 	appimpresenter "github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/impresenter"
 	appintake "github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/intake"
@@ -845,6 +847,38 @@ func TestManagedLarkIntakeInjectsCurrentInteractiveCardsIntoPrompt(t *testing.T)
 		if !strings.Contains(prompt, needle) {
 			t.Fatalf("prompt missing %q:\n%s", needle, prompt)
 		}
+	}
+}
+
+func TestManagedLarkIntakeBudgetsForwardedContentWithoutChangingUserText(t *testing.T) {
+	intake := newManagedLarkIntake(managedLarkIntakeOptions{
+		Transport: NewFakeLarkTransport(LarkBotIdentity{OpenID: "ou_bot"}),
+	})
+	forwarded := strings.Repeat("forwarded source text\n", 4000) + "FINAL_SOURCE_LINE"
+	messages := toInternalLarkMessages([]LarkMessageInput{
+		{MessageID: "om_forward", ChatID: "oc_chat", RawContentType: "merge_forward", Content: forwarded},
+		{MessageID: "om_user", ChatID: "oc_chat", RawContentType: "text", Content: "Explain FINAL_SOURCE_LINE"},
+	})
+	input := intake.buildMessagePrompt(context.Background(), messages, nil, nil)
+	prepared, err := promptcontext.Prepare(promptcontext.Options{ProfileStateDir: t.TempDir(), Prompt: input, MaxContextBytes: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if messages[0].Content != forwarded || !strings.Contains(prepared.Prompt, "Explain FINAL_SOURCE_LINE") || len(prepared.Prompt) > 8192 {
+		t.Fatal("forwarding changed source messages or duplicated complete content")
+	}
+	start := strings.Index(prepared.Prompt, "<forwarded_messages>\n") + len("<forwarded_messages>\n")
+	end := strings.Index(prepared.Prompt[start:], "\n</forwarded_messages>") + start
+	var ref struct {
+		ContentFile string `json:"contentFile"`
+	}
+	if err := json.Unmarshal([]byte(prepared.Prompt[start:end]), &ref); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(ref.ContentFile)
+	var restored []BridgePromptQuotedMessage
+	if err != nil || json.Unmarshal(data, &restored) != nil || len(restored) != 1 || restored[0].Content != forwarded {
+		t.Fatal("forwarded source content was lost")
 	}
 }
 

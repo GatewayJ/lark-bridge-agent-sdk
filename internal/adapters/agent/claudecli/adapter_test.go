@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -78,6 +79,9 @@ printf '%s\n' '{"type":"result","session_id":"sess-1","usage":{"input_tokens":3,
 				t.Fatalf("LARK_CHANNEL_PROFILE = %q, want claude-projected", got)
 			}
 			systemPrompt := readFile(t, filepath.Join(cwd, "system_prompt.txt"))
+			for _, match := range regexp.MustCompile(`"([^"\n]+/(cards|oauth)\.txt)"`).FindAllStringSubmatch(systemPrompt, -1) {
+				systemPrompt += readFile(t, match[1])
+			}
 			for _, fragment := range []string{"lark-channel-bridge", "ou_bot", "Bridge Bot", "bridge_context.chatType", "bridge_token", "bridge_user_action", "LARK_CHANNEL_PROFILE", "lark-cli auth login --device-code"} {
 				if !strings.Contains(systemPrompt, fragment) {
 					t.Fatalf("system prompt missing %q in:\n%s", fragment, systemPrompt)

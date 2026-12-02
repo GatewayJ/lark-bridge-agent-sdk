@@ -116,3 +116,31 @@ It uses the configured Codex binary and home, shares the normal process limit,
 and rejects requests while the same conversation is busy. `/stop` cancels a
 running compaction. Missing sessions, unsupported agents or APIs, failures, and
 the ten-minute timeout produce an explicit response. `/help` lists the command.
+
+## Prompt context
+
+Codex receives the bridge's core rules through `developer_instructions`. The
+adapter reads effective user and project instructions through `config/read`,
+preserves them, and leaves configuration files unchanged. Resumed turns retain
+one copy of these rules in model context. Unsupported config queries and
+`IgnoreUserConfig` use the stdin prefix compatibility path. Claude receives the
+same core rules through `--append-system-prompt`.
+
+Complete card and OAuth instructions are stored as versioned local files and
+read when needed. Quotes, forwarded messages, card payloads, and document comment
+context share a 16 KiB inline budget. Larger sections become file references with
+a short preview; the complete JSON is retained. The current user text and
+attachment acceptance limits are unchanged.
+
+Set `preferences.promptContextMaxBytes` in the bot profile to change this budget
+(4096–4194304 bytes; restart the bridge after editing). SDK clients can set
+`PromptContextMaxBytes` and `ProfileStateDir`. Resources are private files under
+the profile's `prompt-resources` directory, or an application cache directory for
+standalone clients. Keep these files while conversations may reference them.
+If resource storage fails, the adapter sends complete inline content.
+
+`prompt.prepared` records preparation sizes and the selected Codex injection
+mode; `run.usage` records reported token usage without logging message content.
+Existing history keeps earlier prompt copies until native history compaction;
+use `/compact` in an existing Codex conversation when needed. Protocol reads add
+tool requests, so total token usage depends on the task and cache behavior.

@@ -26,24 +26,26 @@ const (
 )
 
 type ClaudeClientOptions struct {
-	Binary             string
-	DefaultWorkingDir  string
-	SessionStorePath   string
-	SessionCatalogPath string
-	Logger             Logger
-	MaxProcesses       int
-	DefaultAccess      AccessMode
-	MaxAccess          AccessMode
-	AllowedUsers       []string
-	AllowedChats       []string
-	Admins             []string
-	RequireMention     *bool
-	PermissionMode     ClaudePermissionMode
-	StopGrace          time.Duration
-	LarkChannelEnv     map[string]string
-	AdditionalEnv      map[string]string
-	BotOpenID          string
-	BotName            string
+	Binary                string
+	ProfileStateDir       string
+	PromptContextMaxBytes int
+	DefaultWorkingDir     string
+	SessionStorePath      string
+	SessionCatalogPath    string
+	Logger                Logger
+	MaxProcesses          int
+	DefaultAccess         AccessMode
+	MaxAccess             AccessMode
+	AllowedUsers          []string
+	AllowedChats          []string
+	Admins                []string
+	RequireMention        *bool
+	PermissionMode        ClaudePermissionMode
+	StopGrace             time.Duration
+	LarkChannelEnv        map[string]string
+	AdditionalEnv         map[string]string
+	BotOpenID             string
+	BotName               string
 }
 
 func NewClaudeClient(options ClaudeClientOptions) (*Client, error) {
@@ -83,10 +85,12 @@ func NewClaudeClient(options ClaudeClientOptions) (*Client, error) {
 	}
 
 	adapter := claudecli.New(claudecli.Options{
-		Binary:         options.Binary,
-		StopGrace:      options.StopGrace,
-		LarkChannelEnv: options.LarkChannelEnv,
-		AdditionalEnv:  options.AdditionalEnv,
+		Binary:                options.Binary,
+		ProfileStateDir:       options.ProfileStateDir,
+		PromptContextMaxBytes: options.PromptContextMaxBytes,
+		StopGrace:             options.StopGrace,
+		LarkChannelEnv:        options.LarkChannelEnv,
+		AdditionalEnv:         options.AdditionalEnv,
 	})
 	if options.BotOpenID != "" {
 		adapter.SetBotIdentity(agentport.AgentBotIdentity{
