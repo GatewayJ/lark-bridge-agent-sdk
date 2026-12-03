@@ -335,6 +335,7 @@ func writeFakeCodex(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "codex")
 	content := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '%s\\n' 'codex 0.0.0'; exit 0; fi\n" + body
+	content = strings.Replace(content, "#!/bin/sh\n", "#!/bin/sh\nif [ \"$1\" = \"app-server\" ]; then IFS= read -r request; case \"$request\" in *lark_bridge_instructions*) exit 1;; esac; fi\n", 1)
 	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
 		t.Fatalf("write fake codex: %v", err)
 	}

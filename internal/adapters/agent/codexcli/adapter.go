@@ -16,6 +16,7 @@ import (
 	"time"
 
 	agentpreflight "github.com/GatewayJ/lark-bridge-agent-sdk/internal/adapters/agent/preflight"
+	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/adapters/agent/promptcontext"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/compat/agentoutput"
 	compatcodex "github.com/GatewayJ/lark-bridge-agent-sdk/internal/compat/codex"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/permissions"
@@ -30,17 +31,18 @@ const (
 )
 
 type Options struct {
-	Binary           string
-	ProfileStateDir  string
-	CodexHome        string
-	InheritCodexHome *bool
-	IgnoreUserConfig bool
-	IgnoreRules      *bool
-	Sandbox          permissions.CodexSandboxMode
-	StopGrace        time.Duration
-	LarkChannelEnv   map[string]string
-	AdditionalEnv    map[string]string
-	Logger           Logger
+	Binary                string
+	ProfileStateDir       string
+	PromptContextMaxBytes int
+	CodexHome             string
+	InheritCodexHome      *bool
+	IgnoreUserConfig      bool
+	IgnoreRules           *bool
+	Sandbox               permissions.CodexSandboxMode
+	StopGrace             time.Duration
+	LarkChannelEnv        map[string]string
+	AdditionalEnv         map[string]string
+	Logger                Logger
 }
 
 type Logger interface {
@@ -48,15 +50,16 @@ type Logger interface {
 }
 
 type Adapter struct {
-	binary           string
-	profileStateDir  string
-	codexHome        string
-	inheritCodexHome *bool
-	ignoreUserConfig bool
-	ignoreRules      *bool
-	sandbox          permissions.CodexSandboxMode
-	stopGrace        time.Duration
-	env              map[string]string
+	binary                string
+	profileStateDir       string
+	promptContextMaxBytes int
+	codexHome             string
+	inheritCodexHome      *bool
+	ignoreUserConfig      bool
+	ignoreRules           *bool
+	sandbox               permissions.CodexSandboxMode
+	stopGrace             time.Duration
+	env                   map[string]string
 
 	mu          sync.RWMutex
 	botIdentity *agentport.AgentBotIdentity
@@ -83,16 +86,17 @@ func New(opts Options) *Adapter {
 	}
 
 	return &Adapter{
-		binary:           opts.Binary,
-		profileStateDir:  opts.ProfileStateDir,
-		codexHome:        opts.CodexHome,
-		inheritCodexHome: opts.InheritCodexHome,
-		ignoreUserConfig: opts.IgnoreUserConfig,
-		ignoreRules:      opts.IgnoreRules,
-		sandbox:          sandbox,
-		stopGrace:        stopGrace,
-		env:              env,
-		logger:           opts.Logger,
+		binary:                opts.Binary,
+		profileStateDir:       opts.ProfileStateDir,
+		promptContextMaxBytes: opts.PromptContextMaxBytes,
+		codexHome:             opts.CodexHome,
+		inheritCodexHome:      opts.InheritCodexHome,
+		ignoreUserConfig:      opts.IgnoreUserConfig,
+		ignoreRules:           opts.IgnoreRules,
+		sandbox:               sandbox,
+		stopGrace:             stopGrace,
+		env:                   env,
+		logger:                opts.Logger,
 	}
 }
 
@@ -187,26 +191,43 @@ func (a *Adapter) Run(ctx context.Context, opts agentport.AgentRunOptions) (agen
 		}
 	}()
 	outputPath := filepath.Join(outputDir, "answer.txt")
+	envOverrides, err := a.envOverrides()
+	if err != nil {
+		return nil, err
+	}
+	env := mergeEnv(os.Environ(), envOverrides)
+	prepared, prepareErr := promptcontext.Prepare(promptcontext.Options{ProfileStateDir: a.profileStateDir, CWD: opts.CWD, Prompt: opts.Prompt, Identity: a.promptIdentity(), MaxContextBytes: a.promptContextMaxBytes})
+	if prepareErr != nil {
+		prepared = promptcontext.Result{Prompt: opts.Prompt, Instructions: promptport.BuildBridgeSystemPrompt(a.promptIdentity()), OriginalBytes: len(opts.Prompt)}
+	}
+	var instructions *string
+	inputText := prepared.Instructions + "\n\n## user_message\n\n" + prepared.Prompt
+	if existing, err := a.developerInstructions(ctx, opts.CWD, env); err == nil {
+		merged := mergeInstructions(existing, prepared.Instructions)
+		instructions = &merged
+		inputText = prepared.Prompt
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	a.promptInfo(map[string]any{"runId": opts.RunID, "nativeInstructions": instructions != nil, "instructionBytes": len(prepared.Instructions), "originalInputBytes": prepared.OriginalBytes, "inputBytes": len(inputText), "contextBytes": prepared.ContextBytes, "externalizedBytes": prepared.ExternalizedBytes, "resourceFallback": prepareErr != nil})
 	args, err := compatcodex.BuildExecArgs(compatcodex.BuildExecArgsInput{
-		CWD:               opts.CWD,
-		Sandbox:           sandbox,
-		ThreadID:          opts.ThreadID,
-		Images:            opts.Images,
-		IgnoreUserConfig:  a.ignoreUserConfig,
-		IgnoreRules:       &ignoreRules,
-		OutputLastMessage: outputPath,
+		CWD:                   opts.CWD,
+		Sandbox:               sandbox,
+		ThreadID:              opts.ThreadID,
+		Images:                opts.Images,
+		IgnoreUserConfig:      a.ignoreUserConfig,
+		IgnoreRules:           &ignoreRules,
+		OutputLastMessage:     outputPath,
+		DeveloperInstructions: instructions,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	envOverrides, err := a.envOverrides()
-	if err != nil {
-		return nil, err
-	}
 	cmd := exec.Command(a.binary, args...)
 	cmd.Dir = opts.CWD
-	cmd.Env = mergeEnv(os.Environ(), envOverrides)
+	cmd.Env = env
 	prepareProcessCommand(cmd)
 
 	stdin, err := cmd.StdinPipe()
@@ -242,7 +263,7 @@ func (a *Adapter) Run(ctx context.Context, opts agentport.AgentRunOptions) (agen
 	started = true
 
 	go run.captureStderr(stderr)
-	go run.writePrompt(stdin, promptport.PrefixBridgeSystemPrompt(opts.Prompt, a.promptIdentity()))
+	go run.writePrompt(stdin, inputText)
 	go run.stream(stdout)
 
 	return run, nil

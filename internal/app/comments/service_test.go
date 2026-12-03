@@ -2,6 +2,7 @@ package comments
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/adapters/agent/promptcontext"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/intake"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/runexecutor"
 	appsession "github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/session"
@@ -160,6 +162,38 @@ func TestHandleSuccessfulRunRepliesWithPlainText(t *testing.T) {
 	}
 	if executor.last.ScopeID != result.ExecutionScopeID || result.SessionScopeID != DocumentSessionScopeKey("resolved-token") {
 		t.Fatalf("scope mismatch: submit=%q result=%#v", executor.last.ScopeID, result)
+	}
+}
+
+func TestHandleKeepsLargeCommentQuoteInOneReadableResource(t *testing.T) {
+	ports := newFakeCommentPorts()
+	ports.thread.Quote = strings.Repeat("selected original text\n", 4000) + "FINAL_QUOTE_LINE"
+	executor := &fakeCommentExecutor{execution: newFakeCommentExecution(textEvent("done"), doneEvent())}
+	service := newTestService(t, ports, executor, nil)
+	if _, err := service.Handle(context.Background(), testCommentInput()); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := promptcontext.Prepare(promptcontext.Options{ProfileStateDir: t.TempDir(), Prompt: executor.last.Policy.Prompt, MaxContextBytes: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prepared.Prompt) > 8192 || !strings.Contains(prepared.Prompt, "用户的问题：请总结这段") || !strings.Contains(prepared.Prompt, "不要调用云文档评论或回复接口") {
+		t.Fatal("comment input lost its question or reply instructions")
+	}
+	start := strings.Index(prepared.Prompt, "<comment_context>\n") + len("<comment_context>\n")
+	end := strings.Index(prepared.Prompt[start:], "\n</comment_context>") + start
+	var ref struct {
+		ContentFile string `json:"contentFile"`
+	}
+	if err := json.Unmarshal([]byte(prepared.Prompt[start:end]), &ref); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(ref.ContentFile)
+	var restored struct {
+		Quote string `json:"quote"`
+	}
+	if err != nil || json.Unmarshal(data, &restored) != nil || restored.Quote != ports.thread.Quote {
+		t.Fatal("selected source text was lost")
 	}
 }
 

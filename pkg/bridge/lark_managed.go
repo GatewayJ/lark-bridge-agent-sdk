@@ -544,7 +544,7 @@ func (i *managedLarkIntake) handleMessage(ctx context.Context, event appintake.N
 	i.refreshKnownChatsForCommand(ctx, msg.Content)
 	commandOptions := i.currentCommandOptions()
 	commandOptions.GlobalIdleTimeout = runtimeConfig.idleTimeout
-	response, err := i.client.HandleCommandWithProfile(ctx, CommandRequest{
+	commandRequest := CommandRequest{
 		CommandText: msg.Content,
 		ScopeID:     event.Scope.Key,
 		ChatID:      msg.ChatID,
@@ -555,7 +555,20 @@ func (i *managedLarkIntake) handleMessage(ctx context.Context, event appintake.N
 		WorkingDir:  i.cwdFor(event.Scope.Key),
 		Access:      decision,
 		Mentions:    managedCommandMentions(msg.Mentions),
-	}, commandOptions, runtimeConfig.profile)
+	}
+	if fields := strings.Fields(msg.Content); len(fields) > 0 && fields[0] == "/compact" {
+		i.startManagedTask(func(taskCtx context.Context) {
+			response, err := i.client.HandleCommandWithProfile(taskCtx, commandRequest, commandOptions, runtimeConfig.profile)
+			if err == nil {
+				err = i.sendCommandResponse(taskCtx, msg, event.Scope, response)
+			}
+			if err != nil {
+				i.recordError(taskCtx, err, map[string]any{"phase": "managed_compact", "scope": event.Scope.Key})
+			}
+		})
+		return nil
+	}
+	response, err := i.client.HandleCommandWithProfile(ctx, commandRequest, commandOptions, runtimeConfig.profile)
 	if err != nil {
 		i.recordError(ctx, err, map[string]any{"phase": "managed_command", "scope": event.Scope.Key})
 		return nil
@@ -1056,7 +1069,15 @@ func (i *managedLarkIntake) buildMessagePrompt(ctx context.Context, messages []a
 			identity = got
 		}
 	}
-	// CLI adapter 为每轮加入完整运行规则。
+	userMessages := append([]appintake.MessageInput(nil), messages...)
+	var forwarded []BridgePromptQuotedMessage
+	for idx, msg := range messages {
+		if msg.RawContentType == "merge_forward" && msg.Content != "" {
+			forwarded = append(forwarded, BridgePromptQuotedMessage{MessageID: msg.MessageID, SenderID: msg.Sender.OpenID, SenderName: msg.Sender.Name, RawContentType: msg.RawContentType, Content: msg.Content})
+			userMessages[idx].Content = "合并转发内容见 forwarded_messages。"
+		}
+	}
+	// CLI adapter 提供运行规则，并控制附加内容的篇幅。
 	return BuildAgentPromptRaw(BuildAgentPromptInput{
 		Context: BridgePromptContext{
 			ChatID:     first.ChatID,
@@ -1070,10 +1091,11 @@ func (i *managedLarkIntake) buildMessagePrompt(ctx context.Context, messages []a
 			Mentions:   managedPromptMentions(messages, identity.OpenID),
 			Source:     BridgePromptSourceIM,
 		},
-		UserInput:        managedUserInput(messages),
-		QuotedMessages:   quotes,
-		InteractiveCards: managedPromptInteractiveCards(messages),
-		Attachments:      managedPromptAttachments(attachments),
+		UserInput:         managedUserInput(userMessages),
+		QuotedMessages:    quotes,
+		ForwardedMessages: forwarded,
+		InteractiveCards:  managedPromptInteractiveCards(messages),
+		Attachments:       managedPromptAttachments(attachments),
 	})
 }
 

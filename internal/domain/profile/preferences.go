@@ -1,6 +1,33 @@
 package profile
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"math"
+)
+
+func PromptContextMaxBytes(preferences map[string]any) int {
+	value := float64(0)
+	switch raw := preferences["promptContextMaxBytes"].(type) {
+	case int:
+		value = float64(raw)
+	case int64:
+		value = float64(raw)
+	case float64:
+		value = raw
+	case json.Number:
+		value, _ = raw.Float64()
+	}
+	if math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 {
+		return 16 * 1024
+	}
+	if value < 4096 {
+		return 4096
+	}
+	if value > 4*1024*1024 {
+		return 4 * 1024 * 1024
+	}
+	return int(value)
+}
 
 func MaxConcurrentRuns(preferences map[string]any) int {
 	var value float64

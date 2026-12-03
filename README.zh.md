@@ -114,3 +114,36 @@ deny-by-default 处理。带环境变量、信号处理和 owner/allowed users �
 ```sh
 go test ./...
 ```
+
+## 压缩 Codex 会话
+
+在需要压缩的机器人会话中发送 `/compact`。bridge 使用 Codex app-server
+恢复当前会话并请求原生历史压缩，收到压缩完成和 turn 完成事件后回复结果。
+后续消息继续使用相同的会话 ID。
+
+此指令需要 Codex 支持 `thread/compact/start`，使用配置中的 Codex 程序和
+home，并遵守现有进程数量限制。当前会话有任务运行时会提示等待，运行中的
+压缩可以使用 `/stop` 取消。没有会话、Agent 或 API 不支持、执行失败以及
+超过十分钟的情况都会返回提示。`/help` 中可以查看此指令。
+
+## 提示词与上下文
+
+Codex 通过 `developer_instructions` 接收 bridge 核心规则。adapter 使用
+`config/read` 获取并保留用户和项目的有效规则，不修改配置文件；连续恢复
+会话时，模型上下文保留一份核心规则。查询不受支持或启用 `IgnoreUserConfig`
+时，使用 stdin 前缀兼容方式。Claude 通过 `--append-system-prompt` 接收规则。
+
+完整卡片和 OAuth 说明保存在带有内容版本的本机文件中，需要时读取。引用、
+合并转发、卡片内容和文档评论上下文共享 16 KiB 的正文预算。超过预算的部分
+改用文件路径和短摘录，完整 JSON 保留。当前用户正文和附件接收限制保持不变。
+
+在机器人 profile 中设置 `preferences.promptContextMaxBytes` 可以调整预算，
+范围为 4096–4194304 字节，修改后重启 bridge。SDK 客户端可以设置
+`PromptContextMaxBytes` 和 `ProfileStateDir`。文件保存在 profile 的
+`prompt-resources` 目录；独立客户端使用应用缓存目录。文件仅供当前用户读取，
+会话仍可能引用时需要保留。文件保存失败时，adapter 继续传入完整内容。
+
+`prompt.prepared` 记录内容字节数和 Codex 规则传入方式；`run.usage` 记录
+CLI 报告的 token 使用量，不记录消息正文。旧会话中已有的提示词副本保留到
+历史压缩时，可以按需发送 `/compact`。读取协议会增加工具请求，总 token
+使用量取决于任务内容及缓存情况。
