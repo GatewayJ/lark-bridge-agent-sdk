@@ -21,10 +21,22 @@ const compactItem = "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"t
 const compactDone = "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn-1\",\"status\":\"completed\"}}}\n"
 
 func TestCompactProtocolRequiresCompletedCompaction(t *testing.T) {
+	startup := `{"method":"mcpServer/startupStatus/updated","params":{"name":"example","threadId":"thread-1","status":"failed","error":"server unavailable"}}` + "\n"
+	stringError := `{"method":"error","params":{"threadId":"thread-1","turnId":"turn-1","willRetry":false,"error":"quota exhausted"}}` + "\n"
+	failedTurn := `{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"failed","error":"context too long"}}}` + "\n"
 	for _, tc := range []struct {
 		name, messages, wantError string
 	}{
 		{"completed", compactHandshake + compactAck + compactItem + compactDone, ""},
+		{"startup notification during handshake", startup + compactHandshake + compactAck + compactItem + compactDone, ""},
+		{"startup notification during compaction", compactHandshake + compactAck + startup + compactItem + compactDone, ""},
+		{"startup notification without completion", compactHandshake + compactAck + startup, "before compaction completed"},
+		{"string error notification", compactHandshake + compactAck + stringError, "Codex compaction failed: quota exhausted"},
+		{"retry with string error", compactHandshake + compactAck + strings.Replace(stringError, "false", "true", 1) + compactItem + compactDone, ""},
+		{"other thread error", compactHandshake + compactAck + strings.Replace(stringError, "thread-1", "thread-2", 1) + compactItem + compactDone, ""},
+		{"failed turn with string error", compactHandshake + compactAck + failedTurn, "did not complete: failed: context too long"},
+		{"failed turn with object error", compactHandshake + compactAck + strings.Replace(failedTurn, `"context too long"`, `{"message":"context too long"}`, 1), "did not complete: failed: context too long"},
+		{"request with string error", compactHandshake + `{"id":3,"error":"request rejected"}` + "\n", "Codex compaction request failed: request rejected"},
 		{"notifications before acknowledgement", compactHandshake + compactItem + compactDone + compactAck, ""},
 		{"acknowledgement only", compactHandshake + compactAck, "before compaction completed"},
 		{"item only", compactHandshake + compactAck + compactItem, "before compaction completed"},
@@ -55,7 +67,7 @@ func TestCompactProtocolRequiresCompletedCompaction(t *testing.T) {
 
 func TestCompactProtocolResumesExistingThreadWithoutPrompt(t *testing.T) {
 	var requests bytes.Buffer
-	err := compactProtocol(&requests, strings.NewReader(compactHandshake+compactAck+compactItem+compactDone), agentport.AgentRunOptions{ThreadID: "thread-1", CWD: "/work", Sandbox: "read-only"}, stringPtr("USER_RULES\nBRIDGE_RULES"))
+	err := compactProtocol(&requests, strings.NewReader(compactHandshake+compactAck+compactItem+compactDone), agentport.AgentRunOptions{ThreadID: "thread-1", CWD: "/work", Sandbox: "read-only", Model: "custom"}, stringPtr("USER_RULES\nBRIDGE_RULES"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +83,7 @@ func TestCompactProtocolResumesExistingThreadWithoutPrompt(t *testing.T) {
 		if request.Method != method {
 			t.Fatalf("method = %s, want %s", request.Method, method)
 		}
-		if method == "thread/resume" && (request.Params["threadId"] != "thread-1" || request.Params["cwd"] != "/work" || request.Params["sandbox"] != "read-only" || request.Params["developerInstructions"] != "USER_RULES\nBRIDGE_RULES") {
+		if method == "thread/resume" && (request.Params["threadId"] != "thread-1" || request.Params["cwd"] != "/work" || request.Params["sandbox"] != "read-only" || request.Params["model"] != "custom" || request.Params["developerInstructions"] != "USER_RULES\nBRIDGE_RULES") {
 			t.Fatalf("resume params = %#v", request.Params)
 		}
 	}

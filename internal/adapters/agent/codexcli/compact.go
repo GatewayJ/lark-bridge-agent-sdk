@@ -107,30 +107,42 @@ func (r *processRun) streamCompact(ctx context.Context, stdin io.WriteCloser, st
 }
 
 type compactMessage struct {
-	ID     json.RawMessage `json:"id"`
-	Method string          `json:"method"`
-	Result json.RawMessage `json:"result"`
-	Error  *struct {
+	ID     json.RawMessage  `json:"id"`
+	Method string           `json:"method"`
+	Result json.RawMessage  `json:"result"`
+	Error  *json.RawMessage `json:"error"`
+	Params json.RawMessage  `json:"params"`
+}
+
+type compactNotification struct {
+	ThreadID  string           `json:"threadId"`
+	TurnID    string           `json:"turnId"`
+	WillRetry bool             `json:"willRetry"`
+	Error     *json.RawMessage `json:"error"`
+	Item      struct {
+		Type string `json:"type"`
+	} `json:"item"`
+	Turn struct {
+		ID     string           `json:"id"`
+		Status string           `json:"status"`
+		Error  *json.RawMessage `json:"error"`
+	} `json:"turn"`
+}
+
+func compactFailure(summary string, raw *json.RawMessage) error {
+	if raw == nil {
+		return errors.New(summary)
+	}
+	var detail struct {
 		Message string `json:"message"`
-	} `json:"error"`
-	Params struct {
-		ThreadID  string `json:"threadId"`
-		TurnID    string `json:"turnId"`
-		WillRetry bool   `json:"willRetry"`
-		Error     struct {
-			Message string `json:"message"`
-		} `json:"error"`
-		Item struct {
-			Type string `json:"type"`
-		} `json:"item"`
-		Turn struct {
-			ID     string `json:"id"`
-			Status string `json:"status"`
-			Error  *struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		} `json:"turn"`
-	} `json:"params"`
+	}
+	if err := json.Unmarshal(*raw, &detail); err != nil {
+		_ = json.Unmarshal(*raw, &detail.Message)
+	}
+	if detail.Message != "" {
+		summary += ": " + detail.Message
+	}
+	return errors.New(summary)
 }
 
 // compactProtocol waits for the compaction item and its successful turn. The
@@ -168,7 +180,7 @@ func compactProtocol(stdin io.Writer, stdout io.Reader, opts agentport.AgentRunO
 		}
 		if string(msg.ID) == fmt.Sprint(stage) {
 			if msg.Error != nil {
-				return fmt.Errorf("Codex compaction request failed: %s", msg.Error.Message)
+				return compactFailure("Codex compaction request failed", msg.Error)
 			}
 			if len(msg.Result) == 0 || string(msg.Result) == "null" {
 				return errors.New("Codex app-server response is missing its result")
@@ -184,6 +196,9 @@ func compactProtocol(stdin io.Writer, stdout io.Reader, opts agentport.AgentRunO
 				}
 				if opts.Sandbox != "" {
 					params["sandbox"] = opts.Sandbox
+				}
+				if opts.Model != "" {
+					params["model"] = opts.Model
 				}
 				if err := send(2, "thread/resume", params); err != nil {
 					return err
@@ -206,27 +221,36 @@ func compactProtocol(stdin io.Writer, stdout io.Reader, opts agentport.AgentRunO
 			}
 			stage++
 		}
-		if compacting && msg.Params.ThreadID == opts.ThreadID {
+		if compacting && msg.Method != "" {
+			// Other app-server notifications have their own params schemas.
+			switch msg.Method {
+			case "error", "item/completed", "thread/compacted", "turn/completed":
+			default:
+				continue
+			}
+			var params compactNotification
+			if err := json.Unmarshal(msg.Params, &params); err != nil {
+				return fmt.Errorf("invalid Codex %s notification: %w", msg.Method, err)
+			}
+			if params.ThreadID != opts.ThreadID {
+				continue
+			}
 			switch msg.Method {
 			case "error":
-				if !msg.Params.WillRetry {
-					return fmt.Errorf("Codex compaction failed: %s", msg.Params.Error.Message)
+				if !params.WillRetry {
+					return compactFailure("Codex compaction failed", params.Error)
 				}
 			case "item/completed":
-				if msg.Params.Item.Type == "contextCompaction" {
-					compactedTurn = msg.Params.TurnID
+				if params.Item.Type == "contextCompaction" {
+					compactedTurn = params.TurnID
 				}
 			case "thread/compacted":
-				compactedTurn = msg.Params.TurnID
+				compactedTurn = params.TurnID
 			case "turn/completed":
-				if msg.Params.Turn.Status != "completed" {
-					detail := msg.Params.Turn.Status
-					if msg.Params.Turn.Error != nil {
-						detail += ": " + msg.Params.Turn.Error.Message
-					}
-					return fmt.Errorf("Codex compaction did not complete: %s", detail)
+				if params.Turn.Status != "completed" {
+					return compactFailure("Codex compaction did not complete: "+params.Turn.Status, params.Turn.Error)
 				}
-				completedTurn = msg.Params.Turn.ID
+				completedTurn = params.Turn.ID
 			}
 		}
 		if acknowledged && compactedTurn != "" && completedTurn == compactedTurn {
