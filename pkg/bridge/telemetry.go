@@ -257,6 +257,13 @@ func sanitizeTelemetryError(err error) error {
 }
 
 func sanitizeTelemetryValue(key string, value any, redactIDs bool) any {
+	// Only the numeric counters produced by the CLI usage translator are safe.
+	switch key {
+	case "inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens":
+		if n, ok := value.(int); ok && n >= 0 {
+			return n
+		}
+	}
 	normalizedKey := key
 	if len(normalizedKey) > 0 && normalizedKey[0] == '_' {
 		normalizedKey = normalizedKey[1:]

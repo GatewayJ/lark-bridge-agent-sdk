@@ -672,3 +672,32 @@ func errorEvent(message string) agentport.AgentEvent {
 		TerminationReason: agentport.TerminationFailed,
 	}
 }
+
+func TestRunStageTimingAndUsage(t *testing.T) {
+	run := newFakeRun("run-1")
+	close(run.exited)
+	opts := testOptions(&fakeAgent{runs: []*fakeRun{run}}, nil, nil)
+	log := &recordingLogger{}
+	opts.Logger = log
+	start := time.Unix(100, 0)
+	opts.Now = func() time.Time { start = start.Add(7 * time.Millisecond); return start }
+	ex, err := New(opts).Submit(context.Background(), testInput("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.events <- textEvent("one")
+	run.events <- textEvent("two")
+	n := 17
+	run.events <- agentport.AgentEvent{Type: agentport.EventUsage, ReasoningOutputTokens: &n}
+	run.events <- doneEvent()
+	collectSubscription(t, ex.Subscribe(context.Background()), 4)
+	entries := log.entriesSnapshot()
+	if len(entries) != 4 || entries[1].msg != "run.first_output" || entries[2].fields["reasoningOutputTokens"] != n {
+		t.Fatalf("entries=%v", entries)
+	}
+	for _, key := range []string{"queueWaitMs", "prepareMs", "spawnMs"} {
+		if entries[0].fields[key] != int64(7) {
+			t.Errorf("wrong duration for %s: %v", key, entries[0])
+		}
+	}
+}

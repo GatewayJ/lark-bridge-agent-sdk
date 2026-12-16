@@ -10,8 +10,9 @@ import (
 var ErrQueueClosed = errors.New("intake queue is closed")
 
 type Batch struct {
-	Scope  Scope
-	Events []NormalizedEvent
+	QueuedAt time.Time
+	Scope    Scope
+	Events   []NormalizedEvent
 }
 
 type BatchHandler func(context.Context, Batch) error
@@ -35,9 +36,10 @@ type Queue struct {
 }
 
 type pendingBatch struct {
-	scope  Scope
-	events []NormalizedEvent
-	timer  *time.Timer
+	queuedAt time.Time
+	scope    Scope
+	events   []NormalizedEvent
+	timer    *time.Timer
 }
 
 type workItem struct {
@@ -68,7 +70,7 @@ func (q *Queue) Push(event NormalizedEvent) (int, error) {
 	}
 	entry := q.pending[event.Scope.Key]
 	if entry == nil {
-		entry = &pendingBatch{scope: event.Scope}
+		entry = &pendingBatch{scope: event.Scope, queuedAt: time.Now()}
 		q.pending[event.Scope.Key] = entry
 	}
 	if entry.timer != nil {
@@ -205,8 +207,9 @@ func (q *Queue) drain(scopeKey string) (Batch, bool, error) {
 	}
 	delete(q.pending, scopeKey)
 	return Batch{
-		Scope:  entry.scope,
-		Events: append([]NormalizedEvent(nil), entry.events...),
+		QueuedAt: entry.queuedAt,
+		Scope:    entry.scope,
+		Events:   append([]NormalizedEvent(nil), entry.events...),
 	}, true, nil
 }
 

@@ -125,6 +125,7 @@ func TestQueueBlockPausesTimerUntilUnblock(t *testing.T) {
 	defer queue.Close()
 
 	queue.Block("scope-a")
+	beforePush := time.Now()
 	if _, err := queue.Push(messageEvent("scope-a", "om_a")); err != nil {
 		t.Fatalf("push: %v", err)
 	}
@@ -134,9 +135,13 @@ func TestQueueBlockPausesTimerUntilUnblock(t *testing.T) {
 	case <-time.After(60 * time.Millisecond):
 	}
 
+	unblockedAt := time.Now()
 	queue.Unblock("scope-a")
 	select {
 	case batch := <-flushed:
+		if batch.QueuedAt.Before(beforePush) || batch.QueuedAt.After(unblockedAt) {
+			t.Fatalf("queue wait omitted blocked time: %v", batch.QueuedAt)
+		}
 		if len(batch.Events) != 1 || batch.Events[0].Message.MessageID != "om_a" {
 			t.Fatalf("batch = %#v", batch)
 		}

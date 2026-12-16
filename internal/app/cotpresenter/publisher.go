@@ -147,7 +147,9 @@ func (p *Publisher) Enqueue(eventType string, content any) {
 	p.buffer = append(p.buffer, events...)
 	if p.timer == nil && !p.flushing {
 		p.timer = time.AfterFunc(p.updateThrottle, func() {
-			_ = p.Flush(context.Background())
+			flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = p.Flush(flushCtx)
 		})
 	}
 }
@@ -284,7 +286,10 @@ func ConsumeEvents(ctx context.Context, events <-chan agentport.AgentEvent, publ
 	}
 	finish := func(reason string) error {
 		closeAction()
-		return publisher.Finish(ctx, reason)
+		// Closing the progress message may outlive the final answer.
+		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return publisher.Finish(finishCtx, reason)
 	}
 
 	for {

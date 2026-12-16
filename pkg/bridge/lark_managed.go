@@ -827,6 +827,11 @@ func (i *managedLarkIntake) waitCardActionSettle(ctx context.Context, submittedA
 }
 
 func (i *managedLarkIntake) handleBatch(ctx context.Context, batch appintake.Batch) error {
+	processing := time.Now()
+	queued := batch.QueuedAt
+	if queued.IsZero() {
+		queued = processing
+	}
 	messages := managedBatchMessages(batch.Events)
 	if len(messages) == 0 {
 		return nil
@@ -860,6 +865,7 @@ func (i *managedLarkIntake) handleBatch(ctx context.Context, batch appintake.Bat
 	i.recordAttachmentDecision(ctx, batch.Scope.Key, attachments)
 
 	prompt := i.buildMessagePrompt(ctx, messages, attachments, quotes)
+	submitted := time.Now()
 	run, err := i.client.RunWithProfile(ctx, RunInput{
 		ScopeID:     batch.Scope.Key,
 		Scope:       managedRunScope(first),
@@ -881,6 +887,10 @@ func (i *managedLarkIntake) handleBatch(ctx context.Context, batch appintake.Bat
 		return nil
 	}
 
+	i.recordInfo(ctx, "run.intake", map[string]any{
+		"runId": run.Metadata().RunID, "messageCount": len(messages),
+		"intakeWaitMs": processing.Sub(queued).Milliseconds(), "contextBuildMs": submitted.Sub(processing).Milliseconds(),
+	})
 	i.registerActiveRun(batch.Scope.Key, run.Metadata())
 	defer i.unregisterActiveRun(batch.Scope.Key, run.Metadata().RunID)
 	replyMode, showToolCalls, idleTimeout, cotMessages := i.presentationOptions(runtimeConfig, batch.Scope.Key)
@@ -901,6 +911,9 @@ func (i *managedLarkIntake) handleBatch(ctx context.Context, batch appintake.Bat
 		PrivateChat:   first.ChatType == appintake.ChatTypeP2P,
 		RenderOptions: i.renderOptions(run.Metadata(), first),
 		SendAgentCard: i.agentCardSender(run.Metadata(), first, toPresenterSendOptions(managedReplyOptions(last, batch.Scope))),
+	})
+	i.recordInfo(ctx, "run.delivery", map[string]any{
+		"runId": run.Metadata().RunID, "endToEndMs": time.Since(queued).Milliseconds(), "success": err == nil,
 	})
 	return err
 }
@@ -972,7 +985,10 @@ func (i *managedLarkIntake) presentRun(ctx context.Context, input managedPresent
 			i.recordError(ctx, err, map[string]any{"phase": "cot.fallback_notice", "chatId": input.ChatID, "runId": input.RunID})
 		}
 	}
-	if !publisher.Start(ctx) {
+	startCtx, cancelStart := context.WithTimeout(ctx, 3*time.Second)
+	started := publisher.Start(startCtx)
+	cancelStart()
+	if !started {
 		notifyFallback(ctx)
 		return appimpresenter.Present(ctx, appimpresenter.Input{
 			Run:               input.Run,
@@ -994,12 +1010,15 @@ func (i *managedLarkIntake) presentRun(ctx context.Context, input managedPresent
 	defer cancelFanout()
 	presenterEvents, cotEvents := splitPresenterEvents(fanoutCtx, input.Run.Events(fanoutCtx))
 	cotDone := make(chan struct{})
-	go func() {
+	if !i.startManagedTask(func(_ context.Context) {
 		defer close(cotDone)
 		if err := appcot.ConsumeEvents(fanoutCtx, cotEvents, publisher, input.COTMessages); err != nil {
 			i.recordError(fanoutCtx, err, map[string]any{"phase": "cot.complete", "runId": input.RunID})
 		}
-	}()
+	}) {
+		close(cotDone)
+		return appcardrender.RunState{}, context.Canceled
+	}
 	state, err := appimpresenter.Present(ctx, appimpresenter.Input{
 		Run:               presenterEventRun{events: presenterEvents, stopper: input.Run},
 		Channel:           channel,
@@ -1021,6 +1040,8 @@ func (i *managedLarkIntake) presentRun(ctx context.Context, input managedPresent
 		BeforeFinal: func(ctx context.Context, _ appcardrender.RunState) error {
 			select {
 			case <-cotDone:
+			case <-time.After(200 * time.Millisecond):
+				i.recordInfo(ctx, "cot.final_wait_timeout", map[string]any{"runId": input.RunID})
 			case <-ctx.Done():
 				return ctx.Err()
 			}

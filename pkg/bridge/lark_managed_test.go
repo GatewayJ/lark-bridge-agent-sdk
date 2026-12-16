@@ -1175,3 +1175,43 @@ func TestManagedPromptDoesNotRepeatDefaultEnvironmentInstructions(t *testing.T) 
 		t.Fatal("user text missing")
 	}
 }
+
+type delayedCOTClose struct {
+	appcot.Client
+	release, done chan struct{}
+}
+
+func (c *delayedCOTClose) CompleteMessageCOT(ctx context.Context, req appcot.CompleteRequest) error {
+	defer close(c.done)
+	select {
+	case <-c.release:
+		return c.Client.CompleteMessageCOT(ctx, req)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestManagedFinalAnswerDoesNotWaitForSlowProgressClose(t *testing.T) {
+	tr := NewFakeLarkTransport(LarkBotIdentity{})
+	slow := &delayedCOTClose{Client: wrapInternalLarkCOTClient(tr), release: make(chan struct{}), done: make(chan struct{})}
+	intake := &managedLarkIntake{transport: tr, cotClient: slow}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	text := "visible answer"
+	_, err := intake.presentRun(ctx, managedPresentInput{Run: bridgeTestRun{events: []agentport.AgentEvent{
+		{Type: agentport.EventText, Phase: agentport.TextFinalAnswer, Delta: &text},
+		{Type: agentport.EventDone, TerminationReason: agentport.TerminationNormal},
+	}}, ChatID: "room", ReplyMode: appimpresenter.ReplyMarkdown, COTMessages: appcot.ModeDetailed, RunID: "run", ScopeID: "room", OriginMessage: "msg"})
+	close(slow.release)
+	if err != nil || len(tr.SentMessageSnapshot()) != 1 {
+		t.Fatalf("reply blocked: %v", err)
+	}
+	select {
+	case <-slow.done:
+	case <-ctx.Done():
+		t.Fatal("progress did not finish")
+	}
+	if len(tr.CompletedCOTSnapshot()) != 1 {
+		t.Fatal("progress cleanup cancelled")
+	}
+}

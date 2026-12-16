@@ -182,7 +182,9 @@ func (e *Executor) submit(ctx context.Context, input SubmitRunInput, start func(
 		return nil, reject(RunRejectedAlreadyActive, "another run is already active for this scope")
 	}
 
+	poolStarted := e.now()
 	releasePool, err := e.acquirePool(ctx, input.Nowait)
+	poolAcquired := e.now()
 	if err != nil {
 		releaseScope()
 		return nil, err
@@ -224,6 +226,7 @@ func (e *Executor) submit(ctx context.Context, input SubmitRunInput, start func(
 		return nil, reject(RunRejectedReconnectInProgress, pauseReason(e.activeRuns))
 	}
 
+	preparedAt := e.now()
 	run, err := start(ctx, runOptions)
 	if err != nil {
 		releaseBoth()
@@ -231,7 +234,16 @@ func (e *Executor) submit(ctx context.Context, input SubmitRunInput, start func(
 	}
 	logger := e.loggerSnapshot()
 	dimensions := e.runDimensions(input, runID)
-	e.logRunStarted(logger, dimensions, startedAt, input.Policy)
+	if logger != nil {
+		fields := cloneRunFields(dimensions)
+		fields["queueWaitMs"] = maxDurationMilliseconds(poolAcquired.Sub(poolStarted))
+		fields["prepareMs"] = maxDurationMilliseconds(preparedAt.Sub(poolAcquired))
+		fields["spawnMs"] = maxDurationMilliseconds(e.now().Sub(preparedAt))
+		fields["accessMode"] = string(input.Policy.AccessMode)
+		fields["sandbox"] = string(input.Policy.Sandbox)
+		fields["permissionMode"] = string(input.Policy.PermissionMode)
+		logger.Info("run.started", fields)
+	}
 	if err := ctx.Err(); err != nil {
 		releaseBoth()
 		_ = run.Stop(context.Background())
@@ -294,18 +306,6 @@ func (e *Executor) runDimensions(input SubmitRunInput, runID string) map[string]
 	return dimensions
 }
 
-func (e *Executor) logRunStarted(logger Logger, dimensions map[string]any, startedAt time.Time, policy RunPolicy) {
-	if logger == nil {
-		return
-	}
-	fields := cloneRunFields(dimensions)
-	fields["queueWaitMs"] = maxDurationMilliseconds(e.now().Sub(startedAt))
-	fields["accessMode"] = string(policy.AccessMode)
-	fields["sandbox"] = string(policy.Sandbox)
-	fields["permissionMode"] = string(policy.PermissionMode)
-	logger.Info("run.started", fields)
-}
-
 func (e *Executor) observeRunEvents(source <-chan agentport.AgentEvent, logger Logger, dimensions map[string]any, startedAt time.Time) <-chan agentport.AgentEvent {
 	if logger == nil {
 		return source
@@ -313,7 +313,14 @@ func (e *Executor) observeRunEvents(source <-chan agentport.AgentEvent, logger L
 	out := make(chan agentport.AgentEvent, 16)
 	go func() {
 		defer close(out)
+		firstOutput := true
 		for event := range source {
+			if firstOutput && (event.Type == agentport.EventText || event.Type == agentport.EventToolUse || event.Type == agentport.EventThinking || event.Type == agentport.EventUserAction) {
+				firstOutput = false
+				fields := cloneRunFields(dimensions)
+				fields["firstOutputMs"] = maxDurationMilliseconds(e.now().Sub(startedAt))
+				logger.Info("run.first_output", fields)
+			}
 			if event.Type == agentport.EventUsage {
 				fields := cloneRunFields(dimensions)
 				if event.InputTokens != nil {
@@ -324,6 +331,9 @@ func (e *Executor) observeRunEvents(source <-chan agentport.AgentEvent, logger L
 				}
 				if event.OutputTokens != nil {
 					fields["outputTokens"] = *event.OutputTokens
+				}
+				if event.ReasoningOutputTokens != nil {
+					fields["reasoningOutputTokens"] = *event.ReasoningOutputTokens
 				}
 				logger.Info("run.usage", fields)
 			}

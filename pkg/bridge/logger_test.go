@@ -149,3 +149,37 @@ func TestJSONLLoggerPreservesUnderscoreEventNames(t *testing.T) {
 		t.Fatalf("telemetry event = %#v", adapter.events[0])
 	}
 }
+
+func TestUsageCountersRemainNumericWhileSecretsStayRedacted(t *testing.T) {
+	dir := t.TempDir()
+	adapter := &recordingTelemetry{}
+	logger := NewJSONLLogger(JSONLLoggerOptions{Dir: dir, Telemetry: adapter})
+	logger.Info("run.usage", map[string]any{"inputTokens": 123, "cachedInputTokens": 100, "outputTokens": 0, "reasoningOutputTokens": 5, "token": 42, "accessToken": "private", "otherTokens": 25})
+	paths, err := filepath.Glob(filepath.Join(dir, "bridge-*.jsonl"))
+	if err != nil || len(paths) != 1 || len(adapter.events) != 1 {
+		t.Fatalf("paths=%v events=%d err=%v", paths, len(adapter.events), err)
+	}
+	data, err := os.ReadFile(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row map[string]any
+	if err := json.Unmarshal(data, &row); err != nil {
+		t.Fatal(err)
+	}
+	for key, n := range map[string]int{"inputTokens": 123, "cachedInputTokens": 100, "outputTokens": 0, "reasoningOutputTokens": 5} {
+		if row[key] != float64(n) || adapter.events[0].Fields[key] != n {
+			t.Errorf("lost %s", key)
+		}
+		for _, invalid := range []any{"secret", -1, 1.5, map[string]any{"value": 1}} {
+			if got := sanitizeTelemetryValue(key, invalid, true); got != "[REDACTED]" {
+				t.Errorf("unsafe %s accepted", key)
+			}
+		}
+	}
+	for _, key := range []string{"token", "accessToken", "otherTokens"} {
+		if row[key] != "[REDACTED]" || adapter.events[0].Fields[key] != "[REDACTED]" {
+			t.Errorf("unsafe %s", key)
+		}
+	}
+}
