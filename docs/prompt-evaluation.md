@@ -48,3 +48,34 @@ LARK_BRIDGE_TEST_CODEX=/absolute/path/to/codex \
 历史总结请求，均只包含一份 bridge 核心规则和一份用户规则。使用
 `o200k_base` 估算，原固定提示为 1714 token，包含本机 profile 绝对路径的新
 核心提示为 910 token，减少约 47%；两者均未包含机器人身份和用户正文。
+
+## Codex 常驻进程对比
+
+`TestNativeCodexResident` 使用同一个 Codex 程序、临时 `CODEX_HOME`、
+工作目录和本地 Responses 模拟服务。两个独立会话交替执行相同的 11 轮请求，
+包含切换模型和恢复默认模型。测试检查每轮请求数量、完整历史和最终回复，
+删除每条输入的自动生成 ID 后逐项比较输入。随后终止常驻进程，验证恢复历史、
+切换模型后直接压缩以及恢复默认模型后的下一轮请求。
+`TestNativeCodexResidentInterrupt` 让一个请求等待模型响应，同时启动另一个会话，
+验证中断前者后，后者能在同一进程完成。
+
+```sh
+LARK_BRIDGE_TEST_CODEX=/absolute/path/to/codex \
+  go test ./internal/adapters/agent/codexcli \
+  -run '^TestNativeCodexResident' -v -count=1 -timeout=180s
+```
+
+2026-12-17 在 macOS arm64 使用 `codex-cli 0.178.0-alpha.5`。
+默认模型为 `gpt-6.2-astra`，第 4 至 6 轮指定 `gpt-5.1`。
+两组沙箱均为 `danger-full-access`。常驻进程初始化耗时 374.20 毫秒。表中首轮单独列出，其余 10 轮取中位数。
+计时从 adapter 收到请求开始，到本地服务收到请求或 adapter 完成任务为止。
+
+| 测量项目 | 每轮执行 `exec` | 常驻 `app-server` |
+| --- | ---: | ---: |
+| 首轮任务完成 | 3510.78 ms | 46.47 ms |
+| 后续请求到达模型服务 | 90.64 ms | 15.32 ms |
+| 后续任务完成 | 1400.74 ms | 20.87 ms |
+
+11 组模型输入去除自动生成的 ID 后全部相同。模拟服务的用量数字固定，
+因此无法测量真实计费 token 或缓存命中率。测量范围不含飞书投递、
+在线推理或真实工具执行，不能直接用于预测完整任务的提速比例。

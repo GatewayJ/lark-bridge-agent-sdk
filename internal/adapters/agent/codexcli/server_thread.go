@@ -1,0 +1,302 @@
+package codexcli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/permissions"
+	agentport "github.com/GatewayJ/lark-bridge-agent-sdk/internal/ports/agent"
+)
+
+type threadConfig struct {
+	cwd          string
+	instructions string
+	model        string
+}
+
+func (s *appServer) config(ctx context.Context, opts agentport.AgentRunOptions, instructions string) (threadConfig, error) {
+	cfg := threadConfig{cwd: opts.CWD, model: opts.Model}
+	query, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	data, err := s.call(query, "config/read", map[string]any{"cwd": opts.CWD, "includeLayers": false})
+	var resp struct {
+		Config *struct {
+			Model        string
+			Instructions string `json:"developer_instructions"`
+		}
+	}
+	if err == nil && json.Unmarshal(data, &resp) == nil && resp.Config != nil {
+		cfg.instructions = mergeInstructions(resp.Config.Instructions, instructions)
+		if cfg.model == "" {
+			cfg.model = resp.Config.Model
+		}
+	} else if ctx.Err() != nil {
+		return cfg, ctx.Err()
+	}
+	// An omitted model on resume retains the last override, even after
+	// app-server restarts. Only a new thread can resolve it implicitly.
+	if cfg.model == "" && opts.ThreadID != "" {
+		cfg.model, err = s.defaultModel(ctx)
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+func (s *appServer) defaultModel(ctx context.Context) (string, error) {
+	data, err := s.call(ctx, "model/list", map[string]bool{"includeHidden": true})
+	if err != nil {
+		return "", err
+	}
+	var result struct {
+		Data []struct {
+			Model     string
+			IsDefault bool
+		}
+	}
+	if json.Unmarshal(data, &result) == nil {
+		for _, m := range result.Data {
+			if m.IsDefault && m.Model != "" {
+				return m.Model, nil
+			}
+		}
+	}
+	return "", errors.New("Codex did not report a default model")
+}
+
+type serverThread struct {
+	id       string
+	config   threadConfig
+	inbox    *turnInbox
+	lastUsed time.Time
+	closed   chan struct{}
+}
+
+type turnInbox struct {
+	stopping <-chan struct{}
+	released chan struct{}
+	armed    bool
+	started  chan string
+	messages chan rpcMessage
+	overflow chan struct{}
+}
+
+func (s *appServer) notify(msg rpcMessage) {
+	switch msg.Method {
+	case "item/started", "item/completed", "turn/started", "turn/completed", "thread/tokenUsage/updated", "thread/compacted", "error", "thread/closed":
+	default:
+		return
+	}
+	var route struct {
+		ThreadID string
+		Turn     struct{ ID string }
+	}
+	if json.Unmarshal(msg.Params, &route) != nil || route.ThreadID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.threads[route.ThreadID]
+	if t == nil {
+		return
+	}
+	if msg.Method == "thread/closed" {
+		s.removeThread(t)
+		return
+	}
+	if box := t.inbox; box != nil && box.armed {
+		if msg.Method == "turn/started" && route.Turn.ID != "" {
+			select {
+			case box.started <- route.Turn.ID:
+			default:
+			}
+		}
+		select {
+		case box.messages <- msg:
+		case <-box.overflow:
+		default:
+			close(box.overflow)
+		}
+	}
+}
+
+// removeThread is called under s.mu. A late cleanup must not evict a new lease.
+func (s *appServer) removeThread(t *serverThread) {
+	if s.threads[t.id] == t {
+		delete(s.threads, t.id)
+		close(t.closed)
+	}
+}
+
+func (s *appServer) unsubscribe(ctx context.Context, t *serverThread) error {
+	data, err := s.call(ctx, "thread/unsubscribe", map[string]string{"threadId": t.id})
+	if err != nil {
+		return err
+	}
+	var result struct{ Status string }
+	if json.Unmarshal(data, &result) != nil {
+		return errors.New("invalid thread/unsubscribe response")
+	}
+	if result.Status == "notLoaded" {
+		s.mu.Lock()
+		s.removeThread(t)
+		s.mu.Unlock()
+		return nil
+	}
+	// A resume of a still-loaded thread may silently retain the old permissions.
+	select {
+	case <-t.closed:
+		return nil
+	case <-s.done:
+		return errServerClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *appServer) release(t *serverThread) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	close(t.inbox.released)
+	t.inbox = nil
+	t.lastUsed = time.Now()
+}
+
+// Only the supervisor expires subscriptions. An empty lastUsed with no
+// inbox means unsubscribe is in progress and a resume must wait for closure.
+func (s *appServer) expireIdle(now time.Time) {
+	s.mu.Lock()
+	var expired []*serverThread
+	for _, t := range s.threads {
+		if t.inbox == nil && !t.lastUsed.IsZero() && now.Sub(t.lastUsed) >= 5*time.Minute {
+			t.lastUsed = time.Time{}
+			expired = append(expired, t)
+		}
+	}
+	s.mu.Unlock()
+	for _, t := range expired {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := s.unsubscribe(ctx, t); err != nil {
+				s.mu.Lock()
+				s.removeThread(t)
+				s.mu.Unlock()
+			}
+		}()
+	}
+}
+
+func (t *serverThread) reusable(cfg threadConfig, compact bool) bool {
+	// turn/start sets the model explicitly. Compaction inherits thread settings.
+	return t.config.cwd == cfg.cwd &&
+		t.config.instructions == cfg.instructions && (!compact || cfg.model == t.config.model)
+}
+
+func (s *appServer) reserve(ctx context.Context, id string, cfg threadConfig, compact bool, box *turnInbox) (*serverThread, error) {
+	for {
+		s.mu.Lock()
+		t := s.threads[id]
+		switch {
+		case t == nil:
+			t = &serverThread{id: id, inbox: box, closed: make(chan struct{})}
+			if id != "" {
+				s.threads[id] = t
+			}
+			s.mu.Unlock()
+			return t, nil
+		case t.inbox != nil:
+			active := t.inbox
+			s.mu.Unlock()
+			// /stop frees the run slot before turn/interrupt is acknowledged.
+			// Wait for that turn to release the thread before the next input.
+			select {
+			case <-active.stopping:
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-s.done:
+					return nil, errServerClosed
+				case <-t.closed:
+				case <-active.released:
+				}
+			default:
+				return nil, errors.New("Codex thread already has an active turn")
+			}
+		case t.lastUsed.IsZero():
+			s.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-s.done:
+				return nil, errServerClosed
+			case <-t.closed:
+			}
+		case t.reusable(cfg, compact):
+			t.inbox = box
+			s.mu.Unlock()
+			return t, nil
+		default:
+			t.lastUsed = time.Time{}
+			s.mu.Unlock()
+			if err := s.unsubscribe(ctx, t); err != nil {
+				s.mu.Lock()
+				s.removeThread(t)
+				s.mu.Unlock()
+				return nil, err
+			}
+		}
+	}
+}
+
+func (s *appServer) attach(ctx context.Context, id string, cfg threadConfig, compact bool, box *turnInbox) (*serverThread, error) {
+	t, err := s.reserve(ctx, id, cfg, compact, box)
+	if err != nil || !t.lastUsed.IsZero() {
+		return t, err
+	}
+	method := "thread/start"
+	params := map[string]any{"cwd": cfg.cwd, "sandbox": permissions.CodexSandboxDangerFullAccess, "approvalPolicy": "never"}
+	if cfg.instructions != "" {
+		params["developerInstructions"] = cfg.instructions
+	}
+	if id != "" {
+		method = "thread/resume"
+		params["threadId"] = id
+		params["excludeTurns"] = true
+	}
+	if cfg.model != "" {
+		params["model"] = cfg.model
+	}
+	data, err := s.call(ctx, method, params)
+	var result struct {
+		Thread  struct{ ID string }
+		Model   string
+		Sandbox struct{ Type string }
+	}
+	if err == nil && (json.Unmarshal(data, &result) != nil || result.Thread.ID == "" || (id != "" && result.Thread.ID != id)) {
+		err = errors.New("Codex returned an unexpected thread")
+	}
+	if err == nil && result.Sandbox.Type != "dangerFullAccess" {
+		err = fmt.Errorf("unexpected Codex sandbox %q", result.Sandbox.Type)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.removeThread(t)
+		return nil, err
+	}
+	if id == "" {
+		if s.threads[result.Thread.ID] != nil {
+			return nil, errors.New("duplicate Codex thread id")
+		}
+		t.id = result.Thread.ID
+		s.threads[t.id] = t
+	} else if s.threads[id] != t {
+		return nil, errors.New("Codex thread closed on resume")
+	}
+	t.config = cfg
+	t.config.model = result.Model
+	return t, nil
+}

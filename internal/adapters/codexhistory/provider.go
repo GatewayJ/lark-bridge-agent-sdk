@@ -103,6 +103,7 @@ type ClientInfo struct {
 }
 
 type ProviderOptions struct {
+	Call           func(context.Context, string, any) (json.RawMessage, error)
 	Runner         CommandRunner
 	Environ        func() []string
 	DefaultTimeout time.Duration
@@ -110,6 +111,7 @@ type ProviderOptions struct {
 }
 
 type Provider struct {
+	call           func(context.Context, string, any) (json.RawMessage, error)
 	runner         CommandRunner
 	environ        func() []string
 	defaultTimeout time.Duration
@@ -148,6 +150,7 @@ func New(opts ProviderOptions) *Provider {
 		timeout = defaultHistoryTimeout
 	}
 	return &Provider{
+		call:           opts.Call,
 		runner:         runner,
 		environ:        environ,
 		defaultTimeout: timeout,
@@ -160,14 +163,14 @@ func ListThreadHistory(ctx context.Context, opts ListOptions) ([]ThreadHistoryEn
 }
 
 func (p *Provider) List(ctx context.Context, opts ListOptions) ([]ThreadHistoryEntry, error) {
-	result, err := p.query(ctx, opts, requestPayload(p.clientInfo, opts))
+	result, err := p.query(ctx, opts, listRequest(opts))
 	if err != nil {
 		return nil, err
 	}
 	return parseThreadListResponse(result)
 }
 
-func (p *Provider) query(ctx context.Context, opts ListOptions, payload string) (json.RawMessage, error) {
+func (p *Provider) query(ctx context.Context, opts ListOptions, request rpcRequest) (json.RawMessage, error) {
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = p.defaultTimeout
@@ -175,6 +178,20 @@ func (p *Provider) query(ctx context.Context, opts ListOptions, payload string) 
 	queryCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	if p.call != nil {
+		result, err := p.call(queryCtx, request.Method, request.Params)
+		if err == nil {
+			return result, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, historyError(ErrTimeout, fmt.Sprintf("codex history query timed out after %dms", timeout.Milliseconds()), err)
+		}
+		return nil, historyError(ErrAppServer, err.Error(), err)
+	}
+	payload := requestPayload(p.clientInfo, request)
 	proc, err := p.runner.Start(queryCtx, CommandSpec{
 		Binary: opts.Binary,
 		Args:   []string{"app-server", "--listen", "stdio://"},
@@ -340,9 +357,9 @@ func waitForStderr(done <-chan struct{}) {
 	}
 }
 
-func requestPayload(clientInfo ClientInfo, opts ListOptions) string {
+func requestPayload(clientInfo ClientInfo, request rpcRequest) string {
 	initializeBytes, _ := json.Marshal(initializeRequest(clientInfo))
-	listBytes, _ := json.Marshal(listRequest(opts))
+	listBytes, _ := json.Marshal(request)
 	return string(initializeBytes) + "\n" + string(listBytes) + "\n"
 }
 

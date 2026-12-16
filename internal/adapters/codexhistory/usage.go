@@ -28,9 +28,7 @@ type usageSnapshot struct {
 }
 
 func (p *Provider) Usage(ctx context.Context, opts ListOptions) (string, error) {
-	initialize, _ := json.Marshal(initializeRequest(p.clientInfo))
-	request, _ := json.Marshal(rpcRequest{Method: "account/rateLimits/read", ID: 2, Params: nil})
-	result, err := p.query(ctx, opts, string(initialize)+"\n"+string(request)+"\n")
+	result, err := p.query(ctx, opts, rpcRequest{Method: "account/rateLimits/read", ID: 2, Params: nil})
 	if err != nil {
 		return "", err
 	}

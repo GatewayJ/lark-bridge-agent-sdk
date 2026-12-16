@@ -51,6 +51,7 @@ type Logger interface {
 
 type Adapter struct {
 	history               promptcontext.History
+	resident              *residentServer
 	binary                string
 	profileStateDir       string
 	promptContextMaxBytes int
@@ -128,6 +129,9 @@ func (a *Adapter) PrepareRun(ctx context.Context, _ agentport.AgentRunOptions) e
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if a.server() != nil {
+		return nil
+	}
 	// A version probe launches a separate CLI. Keep explicit availability
 	// checks live, and recheck replaced binaries and wrappers on the next run.
 	path, err := exec.LookPath(a.binary)
@@ -199,6 +203,10 @@ func (a *Adapter) Run(ctx context.Context, opts agentport.AgentRunOptions) (agen
 	if sandbox == "" {
 		sandbox = a.sandbox
 	}
+	if server := a.server(); server != nil {
+		opts.Sandbox = sandbox
+		return a.runOnServer(ctx, server, opts, false)
+	}
 	ignoreRules := true
 	if a.ignoreRules != nil {
 		ignoreRules = *a.ignoreRules
@@ -219,14 +227,7 @@ func (a *Adapter) Run(ctx context.Context, opts agentport.AgentRunOptions) (agen
 		return nil, err
 	}
 	env := mergeEnv(os.Environ(), envOverrides)
-	prepared, prepareErr := promptcontext.Prepare(promptcontext.Options{
-		ProfileStateDir: a.profileStateDir, CWD: opts.CWD, Prompt: opts.Prompt,
-		Identity: a.promptIdentity(), MaxContextBytes: a.promptContextMaxBytes,
-		History: &a.history, SessionID: opts.ThreadID,
-	})
-	if prepareErr != nil {
-		prepared = promptcontext.Result{Prompt: opts.Prompt, Instructions: promptport.BuildBridgeSystemPrompt(a.promptIdentity()), OriginalBytes: len(opts.Prompt)}
-	}
+	prepared, prepareErr := a.preparePrompt(opts)
 	var instructions *string
 	inputText := prepared.Prompt
 	if a.ignoreUserConfig {
@@ -299,6 +300,18 @@ func (a *Adapter) Run(ctx context.Context, opts agentport.AgentRunOptions) (agen
 	go run.stream(stdout)
 
 	return run, nil
+}
+
+func (a *Adapter) preparePrompt(opts agentport.AgentRunOptions) (promptcontext.Result, error) {
+	prepared, prepareErr := promptcontext.Prepare(promptcontext.Options{
+		ProfileStateDir: a.profileStateDir, CWD: opts.CWD, Prompt: opts.Prompt,
+		Identity: a.promptIdentity(), MaxContextBytes: a.promptContextMaxBytes,
+		History: &a.history, SessionID: opts.ThreadID,
+	})
+	if prepareErr != nil {
+		prepared = promptcontext.Result{Prompt: opts.Prompt, Instructions: promptport.BuildBridgeSystemPrompt(a.promptIdentity()), OriginalBytes: len(opts.Prompt)}
+	}
+	return prepared, prepareErr
 }
 
 type failedRun struct {

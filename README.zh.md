@@ -115,6 +115,29 @@ deny-by-default 处理。带环境变量、信号处理和 owner/allowed users �
 go test ./...
 ```
 
+## Codex 进程管理
+
+每个由 Bridge 管理的 Codex profile 启动一个独立的 `codex app-server`，
+通过标准输入和输出处理对话、`/compact`、历史查询和用量查询。
+`MaxProcesses` 限制同时运行的任务数量。`/stop` 只中断当前会话的任务。
+会话空闲五分钟后释放，收到下一条消息时按会话 ID 恢复。
+工作目录变化时，Bridge 重新加载会话。
+
+Codex 沙箱固定为 `danger-full-access`，`defaultAccess` 和 `maxAccess`
+均默认为 `full`。创建客户端或重新读取 profile 时，Bridge 拒绝冲突配置。
+提交任务前还会核验 app-server 返回的沙箱类型。Codex 可以修改工作目录以外的文件，
+请仅允许可信用户和群聊使用机器人。
+
+进程异常退出时，正在运行的任务会报告失败。Bridge 自动重启进程，
+收到下一条消息时恢复会话，不会自动重发已提交的任务。
+`Bridge.Shutdown` 关闭对应进程。使用同一 `CODEX_HOME` 的 profile
+仍然共享 Codex 配置和保存的历史记录。
+
+独立使用 `NewCodexClient`、启用 `IgnoreUserConfig` 或首次连接失败时，
+Bridge 使用 `codex exec`。`IgnoreRules` 控制 `exec` 的 `--ignore-rules`。
+app-server 使用用户及项目的 `.rules`，启用 `IgnoreRules` 时记录
+`codex.server.native_rules` 提示。
+
 ## 指定当前会话的模型
 
 在飞书或 Lark 中发送 `/model` 查看当前设置，发送 `/model <模型名称>` 指定模型。
@@ -140,7 +163,7 @@ home，并遵守现有进程数量限制。当前会话有任务运行时会提�
 
 Codex 通过 `developer_instructions` 接收 Bridge 规则。默认使用 `config/read`
 保留用户和项目的有效规则，启用 `IgnoreUserConfig` 时直接传入 Bridge 规则。
-配置查询失败时，Bridge 使用 stdin 传入规则。同一会话成功处理过相同规则后，
+配置查询失败时，Bridge 在消息中传入规则。同一会话成功处理过相同规则后，
 后续请求提供规则文件路径。Claude 通过 `--append-system-prompt` 接收规则。
 
 查询命令保留排队消息。停止任务、切换会话或重置工作区时，取消对应会话的排队消息。

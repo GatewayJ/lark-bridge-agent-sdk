@@ -104,6 +104,30 @@ version with environment variables and signal handling, see
 go test ./...
 ```
 
+## Codex process lifetime
+
+Each managed Codex profile starts its own `codex app-server` over stdio.
+Conversations, `/compact`, history and usage queries share this connection.
+`MaxProcesses` limits concurrent runs. `/stop` interrupts just the selected
+turn. The bridge releases idle threads after five minutes and resumes them
+by ID. Changing the working directory reloads the thread.
+
+The Codex sandbox is fixed to `danger-full-access`. Both `defaultAccess` and
+`maxAccess` default to `full`. The bridge rejects conflicting settings at client
+creation and when reloading a profile. It also checks the sandbox returned
+by app-server before submitting work. Only grant bot access to trusted users
+and chats. Codex commands can modify files outside the workspace.
+
+A server exit fails its active turns. The bridge restarts the process with
+backoff and resumes history on the next message. Submitted work is never
+automatically replayed. `Bridge.Shutdown` stops the server. Profiles that
+inherit the same `CODEX_HOME` still share Codex settings and stored history.
+
+Standalone `NewCodexClient` calls, `IgnoreUserConfig` and an unsuccessful
+initial handshake use `codex exec`. `IgnoreRules` controls the exec-only
+`--ignore-rules` flag. App-server applies native user and project `.rules`
+and logs `codex.server.native_rules` when the flag was requested.
+
 ## Choose a model for the current conversation
 
 Send `/model` or `/status` to check the current setting. Use `/model <name>`
@@ -134,7 +158,7 @@ the ten-minute timeout produce an explicit response. `/help` lists the command.
 Codex receives bridge rules through `developer_instructions`. The adapter
 preserves effective project and user instructions through `config/read`.
 With `IgnoreUserConfig`, it passes bridge rules directly. If the query fails,
-the adapter supplies the rules over stdin. Subsequent turns in the same thread
+the adapter includes the rules in the message. Subsequent turns in the same thread
 can reference a file once a turn with identical rules succeeds. Claude uses
 `--append-system-prompt`.
 

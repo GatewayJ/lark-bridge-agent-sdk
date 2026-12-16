@@ -5,7 +5,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/adapters/codexhistory"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/commands"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/runexecutor"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/access"
@@ -481,6 +480,9 @@ func handleCommandWithState(ctx context.Context, c *Client, state *commandServic
 	if req.Access.OK && !req.Access.trusted {
 		return CommandResponse{}, ErrUntrustedAccessDecision
 	}
+	if err := c.validateProfileAccess(profileConfig); err != nil {
+		return CommandResponse{}, err
+	}
 	service := commandServiceWithState(c, state, opts, profileConfig)
 	response, err := service.Handle(ctx, commands.Request{
 		CommandText: req.CommandText,
@@ -555,7 +557,7 @@ func commandServiceWithState(c *Client, state *commandServiceState, opts Command
 		Workspaces:      commandWorkspaceAdapter{delegate: workspaces},
 		Executor:        c.executor,
 		CodexUsage: func(ctx context.Context) (string, error) {
-			return codexhistory.New(codexhistory.ProviderOptions{}).Usage(ctx, c.codexHistoryListOptions(CodexHistoryOptions{}, profileConfig))
+			return c.codexHistoryProvider(profileConfig).Usage(ctx, c.codexHistoryListOptions(CodexHistoryOptions{}, profileConfig))
 		},
 		CodexHistory:      codexHistoryAdapter{client: c, profileConfig: profileConfig},
 		Processes:         processListerAdapter{delegate: opts.Processes},

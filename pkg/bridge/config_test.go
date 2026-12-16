@@ -22,7 +22,7 @@ func TestBootstrapProfileConfigWritesLoadableProfile(t *testing.T) {
 		Tenant:           LarkCLITenantFeishu,
 		DefaultWorkspace: filepath.Join(root, "workspaces", "codex"),
 		Permissions: ConfigPermissionConfig{
-			DefaultAccess: AccessWorkspace,
+			DefaultAccess: AccessFull,
 			MaxAccess:     AccessFull,
 		},
 		RequireMention: &requireMention,
@@ -42,7 +42,7 @@ func TestBootstrapProfileConfigWritesLoadableProfile(t *testing.T) {
 	if snapshot.Profile.Access.RequireMentionInGroup {
 		t.Fatalf("RequireMentionInGroup = true, want false")
 	}
-	if snapshot.Profile.Sandbox.Default != ConfigCodexSandboxWorkspaceWrite {
+	if snapshot.Profile.Sandbox.Default != ConfigCodexSandboxDangerFullAccess {
 		t.Fatalf("sandbox default = %q", snapshot.Profile.Sandbox.Default)
 	}
 	active, err := os.ReadFile(filepath.Join(root, "active-profile"))

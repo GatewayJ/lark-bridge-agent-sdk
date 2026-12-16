@@ -20,6 +20,22 @@ import (
 var ErrNilClient = errors.New("bridge client is nil")
 var ErrUntrustedAccessDecision = errors.New("bridge allow access decisions must come from Client.EvaluateAccess")
 
+var errCodexSandbox = errors.New("Codex sandbox is fixed to danger-full-access; defaultAccess and maxAccess must both be full")
+
+func validateCodexAccess(defaultAccess, maxAccess AccessMode) error {
+	if accessOrDefault(defaultAccess, AccessFull) != AccessFull || accessOrDefault(maxAccess, AccessFull) != AccessFull {
+		return errCodexSandbox
+	}
+	return nil
+}
+
+func (c *Client) validateProfileAccess(cfg profile.Config) error {
+	if c.cap.AgentID == capability.IDCodex {
+		return validateCodexAccess(AccessMode(cfg.Permissions.DefaultAccess), AccessMode(cfg.Permissions.MaxAccess))
+	}
+	return nil
+}
+
 type CodexClientOptions struct {
 	Binary                string
 	ProfileStateDir       string
@@ -80,23 +96,15 @@ func NewCodexClient(options CodexClientOptions) (*Client, error) {
 	if options.Binary == "" {
 		options.Binary = "codex"
 	}
-	defaultAccess, err := toInternalAccessMode(accessOrDefault(options.DefaultAccess, AccessFull))
-	if err != nil {
-		return nil, err
-	}
-	maxAccess, err := toInternalAccessMode(accessOrDefault(options.MaxAccess, AccessFull))
-	if err != nil {
-		return nil, err
-	}
-	if err := permissions.AssertAccessPair(defaultAccess, maxAccess, permissions.PermissionSourcePermissions); err != nil {
+	if err := validateCodexAccess(options.DefaultAccess, options.MaxAccess); err != nil {
 		return nil, err
 	}
 
 	cfg := profile.DefaultConfig(profile.AgentCodex)
 	cfg.Workspaces.Default = options.DefaultWorkingDir
 	cfg.Permissions = permissions.PermissionConfig{
-		DefaultAccess: defaultAccess,
-		MaxAccess:     maxAccess,
+		DefaultAccess: permissions.AccessFull,
+		MaxAccess:     permissions.AccessFull,
 	}
 	applyAccessOptions(&cfg, accessOptions{
 		AllowedUsers:   options.AllowedUsers,
@@ -138,7 +146,7 @@ func NewCodexClient(options CodexClientOptions) (*Client, error) {
 		sessions:        appsession.NewStore(options.SessionStorePath),
 		catalog:         appsession.NewCatalog(options.SessionCatalogPath),
 		profile:         cfg,
-		cap:             capability.Codex(maxAccess, prompt.BuildBridgeSystemPrompt(nil)),
+		cap:             capability.Codex(permissions.AccessFull, prompt.BuildBridgeSystemPrompt(nil)),
 		profileStateDir: options.ProfileStateDir,
 		logger:          options.Logger,
 	}
@@ -224,6 +232,9 @@ func (c *Client) RunWithProfile(ctx context.Context, input RunInput, profileConf
 	}
 	if input.Access.OK && !input.Access.trusted {
 		return nil, ErrUntrustedAccessDecision
+	}
+	if err := c.validateProfileAccess(profileConfig); err != nil {
+		return nil, err
 	}
 	store := workspaceStore{scopeID: input.ScopeID, cwd: input.WorkingDir}
 	result, err := runflow.Start(ctx, runflow.StartInput{

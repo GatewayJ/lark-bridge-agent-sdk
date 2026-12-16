@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/adapters/agent/codexcli"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/adapters/codexhistory"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/profile"
 )
@@ -51,7 +52,7 @@ func (c *Client) ListCodexThreadsWithProfile(ctx context.Context, options CodexH
 		return nil, ErrNilClient
 	}
 	listOptions := c.codexHistoryListOptions(options, profileConfig)
-	entries, err := codexhistory.ListThreadHistory(ctx, listOptions)
+	entries, err := c.codexHistoryProvider(profileConfig).List(ctx, listOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -60,6 +61,19 @@ func (c *Client) ListCodexThreadsWithProfile(ctx context.Context, options CodexH
 		out = append(out, CodexThreadHistoryEntry(entry))
 	}
 	return out, nil
+}
+
+func (c *Client) codexHistoryProvider(cfg profile.Config) *codexhistory.Provider {
+	var opts codexhistory.ProviderOptions
+	// A caller can explicitly list a different profile's history. Never
+	// route that query through this profile's already authenticated server.
+	current, requested := c.profile.Codex, cfg.Codex
+	if adapter, ok := c.agent.(*codexcli.Adapter); ok && requested != nil && current != nil &&
+		current.BinaryPath == requested.BinaryPath && current.CodexHome == requested.CodexHome &&
+		current.InheritCodexHome == requested.InheritCodexHome {
+		opts.Call = adapter.HistoryCall()
+	}
+	return codexhistory.New(opts)
 }
 
 func (c *Client) codexHistoryListOptions(options CodexHistoryOptions, profileConfig profile.Config) codexhistory.ListOptions {

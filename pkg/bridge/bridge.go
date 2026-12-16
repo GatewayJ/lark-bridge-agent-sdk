@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/adapters/agent/codexcli"
 	appmedia "github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/media"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/compat/apppaths"
 )
@@ -165,6 +166,13 @@ func (b *Bridge) Start(ctx context.Context) error {
 		mode = BridgeModeAgent
 	}
 
+	if client != nil {
+		if adapter, ok := client.agent.(*codexcli.Adapter); ok {
+			if err := adapter.StartServer(ctx); err != nil && b.logger != nil {
+				b.logger.Warn("codex.server.exec_fallback", map[string]any{"profile": b.profile, "error": err.Error()})
+			}
+		}
+	}
 	now := time.Now()
 	b.mu.Lock()
 	b.started = true
@@ -213,6 +221,11 @@ func (b *Bridge) Shutdown(ctx context.Context) error {
 	if client != nil {
 		if err := client.StopAll(ctx); err != nil {
 			errs = append(errs, err)
+		}
+		if adapter, ok := client.agent.(*codexcli.Adapter); ok {
+			if err := adapter.ShutdownServer(ctx); err != nil {
+				errs = append(errs, err)
+			}
 		}
 		if err := client.FlushState(); err != nil {
 			errs = append(errs, err)

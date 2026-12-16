@@ -25,6 +25,12 @@ func (a *Adapter) Compact(ctx context.Context, opts agentport.AgentRunOptions) (
 	if opts.ThreadID == "" || opts.CWD == "" {
 		return nil, errors.New("thread ID and cwd are required for compaction")
 	}
+	if server := a.server(); server != nil {
+		if opts.Sandbox == "" {
+			opts.Sandbox = a.sandbox
+		}
+		return a.runOnServer(ctx, server, opts, true)
+	}
 	env, err := a.envOverrides()
 	if err != nil {
 		return nil, err
@@ -107,14 +113,6 @@ func (r *processRun) streamCompact(ctx context.Context, stdin io.WriteCloser, st
 	r.events <- agentport.AgentEvent{Type: agentport.EventDone, TerminationReason: reason}
 }
 
-type compactMessage struct {
-	ID     json.RawMessage  `json:"id"`
-	Method string           `json:"method"`
-	Result json.RawMessage  `json:"result"`
-	Error  *json.RawMessage `json:"error"`
-	Params json.RawMessage  `json:"params"`
-}
-
 type compactNotification struct {
 	ThreadID  string           `json:"threadId"`
 	TurnID    string           `json:"turnId"`
@@ -128,22 +126,6 @@ type compactNotification struct {
 		Status string           `json:"status"`
 		Error  *json.RawMessage `json:"error"`
 	} `json:"turn"`
-}
-
-func compactFailure(summary string, raw *json.RawMessage) error {
-	if raw == nil {
-		return errors.New(summary)
-	}
-	var detail struct {
-		Message string `json:"message"`
-	}
-	if err := json.Unmarshal(*raw, &detail); err != nil {
-		_ = json.Unmarshal(*raw, &detail.Message)
-	}
-	if detail.Message != "" {
-		summary += ": " + detail.Message
-	}
-	return errors.New(summary)
 }
 
 // compactProtocol waits for the compaction item and its successful turn. The
@@ -166,7 +148,7 @@ func compactProtocol(stdin io.Writer, stdout io.Reader, opts agentport.AgentRunO
 	compactedTurn := ""
 	completedTurn := ""
 	for scanner.Scan() {
-		var msg compactMessage
+		var msg rpcMessage
 		if err := json.Unmarshal(scanner.Bytes(), &msg); err != nil {
 			return fmt.Errorf("invalid Codex app-server response: %w", err)
 		}
@@ -181,7 +163,7 @@ func compactProtocol(stdin io.Writer, stdout io.Reader, opts agentport.AgentRunO
 		}
 		if string(msg.ID) == fmt.Sprint(stage) {
 			if msg.Error != nil {
-				return compactFailure("Codex compaction request failed", msg.Error)
+				return rpcFailure("Codex compaction request failed", msg.Error)
 			}
 			if len(msg.Result) == 0 || string(msg.Result) == "null" {
 				return errors.New("Codex app-server response is missing its result")
@@ -239,7 +221,7 @@ func compactProtocol(stdin io.Writer, stdout io.Reader, opts agentport.AgentRunO
 			switch msg.Method {
 			case "error":
 				if !params.WillRetry {
-					return compactFailure("Codex compaction failed", params.Error)
+					return rpcFailure("Codex compaction failed", params.Error)
 				}
 			case "item/completed":
 				if params.Item.Type == "contextCompaction" {
@@ -249,7 +231,7 @@ func compactProtocol(stdin io.Writer, stdout io.Reader, opts agentport.AgentRunO
 				compactedTurn = params.TurnID
 			case "turn/completed":
 				if params.Turn.Status != "completed" {
-					return compactFailure("Codex compaction did not complete: "+params.Turn.Status, params.Turn.Error)
+					return rpcFailure("Codex compaction did not complete: "+params.Turn.Status, params.Turn.Error)
 				}
 				completedTurn = params.Turn.ID
 			}

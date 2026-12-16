@@ -239,6 +239,13 @@ func NormalizeProfileConfig(data []byte) (ConfigProfile, error) {
 }
 
 func SaveConfig(path string, root ConfigRoot) error {
+	for _, cfg := range root.Profiles {
+		if cfg.AgentKind == ConfigAgentCodex {
+			if err := validateCodexAccess(cfg.Permissions.DefaultAccess, cfg.Permissions.MaxAccess); err != nil {
+				return err
+			}
+		}
+	}
 	internalRoot, err := toInternalConfigRoot(root)
 	if err != nil {
 		return err
@@ -299,6 +306,11 @@ func BootstrapProfileConfig(options BootstrapProfileOptions) (*ConfigSnapshot, e
 	}
 	if permissions.MaxAccess == "" {
 		permissions.MaxAccess = AccessFull
+	}
+	if agentKind == ConfigAgentCodex {
+		if err := validateCodexAccess(permissions.DefaultAccess, permissions.MaxAccess); err != nil {
+			return nil, err
+		}
 	}
 	access := options.Access
 	if access.AllowedUsers == nil {

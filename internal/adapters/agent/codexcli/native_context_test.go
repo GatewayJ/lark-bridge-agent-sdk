@@ -18,27 +18,38 @@ import (
 	agentport "github.com/GatewayJ/lark-bridge-agent-sdk/internal/ports/agent"
 )
 
-// This opt-in test runs the installed CLI against a local fake model provider.
-// It verifies actual model requests without contacting a model service.
-func TestNativeCodexPromptContext(t *testing.T) {
+type nativeRequest struct {
+	model, input string
+	at           time.Time
+}
+
+type nativeFixture struct {
+	mu                       sync.Mutex
+	requests                 []nativeRequest
+	compactions              int
+	hold                     chan struct{}
+	root, config, configPath string
+	newAdapter               func() *Adapter
+}
+
+// Use an isolated CODEX_HOME and local Responses endpoint. No model service is contacted.
+func newNativeFixture(t *testing.T) *nativeFixture {
 	binary := os.Getenv("LARK_BRIDGE_TEST_CODEX")
 	if binary == "" {
 		t.Skip("set LARK_BRIDGE_TEST_CODEX to test an installed CLI")
 	}
-	var mu sync.Mutex
-	var inputs []string
-	var lastModel string
-	compactRequests := 0
+	f := &nativeFixture{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		at := time.Now()
 		body, err := io.ReadAll(r.Body)
 		if err != nil || !json.Valid(body) {
 			http.Error(w, "invalid JSON", 400)
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/compact") {
-			mu.Lock()
-			compactRequests++
-			mu.Unlock()
+			f.mu.Lock()
+			f.compactions++
+			f.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"SUMMARY_KEEP"}]}]}`)
 			return
@@ -51,11 +62,24 @@ func TestNativeCodexPromptContext(t *testing.T) {
 			http.Error(w, "invalid input", 400)
 			return
 		}
-		mu.Lock()
-		inputs = append(inputs, string(request.Input))
-		lastModel = request.Model
-		id := len(inputs)
-		mu.Unlock()
+		f.mu.Lock()
+		f.requests = append(f.requests, nativeRequest{request.Model, string(request.Input), at})
+		id := len(f.requests)
+		hold := f.hold
+		f.mu.Unlock()
+		if hold != nil && strings.Contains(string(request.Input), "WAIT_FOR_STOP") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.(http.Flusher).Flush()
+			select {
+			case hold <- struct{}{}:
+			default:
+			}
+			select {
+			case <-r.Context().Done():
+			case <-time.After(20 * time.Second):
+			}
+			return
+		}
 		item := map[string]any{"id": fmt.Sprintf("msg_%d", id), "type": "message", "status": "completed", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "SUMMARY_KEEP", "annotations": []any{}}}}
 		response := map[string]any{"id": fmt.Sprintf("resp_%d", id), "object": "response", "status": "completed", "output": []any{item}, "usage": map[string]any{"input_tokens": 100, "output_tokens": 1, "total_tokens": 101}}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -71,7 +95,7 @@ func TestNativeCodexPromptContext(t *testing.T) {
 			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event["type"], raw)
 		}
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	if err := os.Mkdir(home, 0700); err != nil {
@@ -85,35 +109,43 @@ func TestNativeCodexPromptContext(t *testing.T) {
 	newAdapter := func() *Adapter {
 		return New(Options{Binary: binary, ProfileStateDir: filepath.Join(root, "profile"), CodexHome: home, AdditionalEnv: map[string]string{"NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}})
 	}
-	adapter := newAdapter()
-	collect := func(ctx context.Context, run agentport.AgentRun, label string) []agentport.AgentEvent {
-		var events []agentport.AgentEvent
-		for {
-			select {
-			case event, ok := <-run.Events():
-				if !ok {
-					if exited, err := run.WaitForExit(ctx); !exited || err != nil {
-						t.Fatalf("%s exit: %v", label, err)
-					}
-					return events
+	f.root, f.config, f.configPath, f.newAdapter = root, config, configPath, newAdapter
+	return f
+}
+
+func collectNative(t *testing.T, ctx context.Context, run agentport.AgentRun, label string) []agentport.AgentEvent {
+	t.Helper()
+	var events []agentport.AgentEvent
+	for {
+		select {
+		case event, ok := <-run.Events():
+			if !ok {
+				if exited, err := run.WaitForExit(ctx); !exited || err != nil {
+					t.Fatalf("%s exit: %v", label, err)
 				}
-				events = append(events, event)
-			case <-ctx.Done():
-				t.Fatalf("%s timed out: %v", label, events)
+				return events
 			}
+			events = append(events, event)
+		case <-ctx.Done():
+			t.Fatalf("%s timed out: %v", label, events)
 		}
 	}
+}
+
+func TestNativeCodexPromptContext(t *testing.T) {
+	f := newNativeFixture(t)
+	adapter := f.newAdapter()
 	thread := ""
 	for i := 0; i < 20; i++ {
 		if i == 10 {
-			adapter = newAdapter()
+			adapter = f.newAdapter()
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		model := ""
 		if i < 5 || i >= 10 {
 			model = "gpt-5.1"
 		}
-		run, err := adapter.Run(ctx, agentport.AgentRunOptions{RunID: fmt.Sprint(i), CWD: root, ThreadID: thread, Prompt: fmt.Sprintf("USER_TURN_%d", i), Sandbox: "read-only", Model: model})
+		run, err := adapter.Run(ctx, agentport.AgentRunOptions{RunID: fmt.Sprint(i), CWD: f.root, ThreadID: thread, Prompt: fmt.Sprintf("USER_TURN_%d", i), Sandbox: "read-only", Model: model})
 		if err != nil {
 			cancel()
 			t.Fatal(err)
@@ -126,7 +158,7 @@ func TestNativeCodexPromptContext(t *testing.T) {
 				}
 			})
 		}
-		for _, event := range collect(ctx, run, fmt.Sprintf("turn %d", i)) {
+		for _, event := range collectNative(t, ctx, run, fmt.Sprintf("turn %d", i)) {
 			if event.Type == agentport.EventError {
 				t.Fatalf("turn %d: %v", i, valueOrEmpty(event.Message))
 			}
@@ -141,21 +173,21 @@ func TestNativeCodexPromptContext(t *testing.T) {
 		if thread == "" {
 			t.Fatal("missing thread ID")
 		}
-		mu.Lock()
-		gotModel := lastModel
-		mu.Unlock()
+		f.mu.Lock()
+		gotModel := f.requests[len(f.requests)-1].model
+		f.mu.Unlock()
 		if want := cmp.Or(model, "gpt-5.2"); gotModel != want {
 			t.Fatalf("turn %d used model %q, want %q", i, gotModel, want)
 		}
 		if i == 4 {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			compaction, err := adapter.Compact(ctx, agentport.AgentRunOptions{RunID: "compact", CWD: root, ThreadID: thread, Sandbox: "read-only", Model: model})
+			compaction, err := adapter.Compact(ctx, agentport.AgentRunOptions{RunID: "compact", CWD: f.root, ThreadID: thread, Sandbox: "read-only", Model: model})
 			if err != nil {
 				cancel()
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = compaction.Stop(context.Background()) })
-			for _, event := range collect(ctx, compaction, "compaction") {
+			for _, event := range collectNative(t, ctx, compaction, "compaction") {
 				if event.Type == agentport.EventError {
 					t.Fatalf("compaction: %s", valueOrEmpty(event.Message))
 				}
@@ -163,20 +195,21 @@ func TestNativeCodexPromptContext(t *testing.T) {
 			cancel()
 		}
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(inputs) < 20 {
-		t.Fatalf("missing model requests: %d", len(inputs))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.requests) < 20 {
+		t.Fatalf("missing model requests: %d", len(f.requests))
 	}
-	for index, input := range inputs {
+	for index, request := range f.requests {
+		input := request.input
 		if strings.Count(input, "# lark-channel-bridge") != 1 || strings.Count(input, "PRESERVE_USER_RULE") != 1 {
 			t.Fatalf("request %d duplicated or lost instructions", index)
 		}
 	}
-	if got := readFile(t, configPath); got != config {
+	if got := readFile(t, f.configPath); got != f.config {
 		t.Fatal("user configuration was changed")
 	}
-	t.Logf("validated %d model requests, %d remote compactions, process restart and preserved user instructions", len(inputs), compactRequests)
+	t.Logf("validated %d model requests, %d remote compactions, process restart and preserved user instructions", len(f.requests), f.compactions)
 }
 
 func valueOrEmpty(value *string) string {
