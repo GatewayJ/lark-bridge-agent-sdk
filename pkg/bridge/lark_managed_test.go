@@ -946,8 +946,8 @@ func TestManagedLarkIntakeAddsSenderMetadataAndStripsAttachmentRefs(t *testing.T
 		`"isBot":false`,
 		`"openId":"ou_helper"`,
 		`"isBot":true`,
-		`[Alice (user)]: see`,
-		`[Helper (bot)]: 部署完成`,
+		`"senderName":"Alice","senderType":"user","text":"see"`,
+		`"senderName":"Helper","senderType":"bot","text":"部署完成"`,
 	} {
 		if !strings.Contains(prompt, needle) {
 			t.Fatalf("prompt missing %q:\n%s", needle, prompt)

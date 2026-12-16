@@ -574,9 +574,7 @@ func (i *managedLarkIntake) handleMessage(ctx context.Context, event appintake.N
 		return nil
 	}
 	if response.Handled {
-		if i.queue != nil && response.Command != "/model" {
-			i.queue.Cancel(event.Scope.Key)
-		}
+		i.applyQueueCommand(&response, event.Scope.Key)
 		return i.sendCommandResponse(ctx, msg, event.Scope, response)
 	}
 
@@ -587,6 +585,30 @@ func (i *managedLarkIntake) handleMessage(ctx context.Context, event appintake.N
 		i.recordError(ctx, err, map[string]any{"phase": "managed_queue", "scope": event.Scope.Key})
 	}
 	return nil
+}
+
+func (i *managedLarkIntake) applyQueueCommand(response *CommandResponse, current string) {
+	if i.queue == nil {
+		return
+	}
+	if scope := cancelledQueueScope(*response, current); scope != "" {
+		if count := len(i.queue.Cancel(scope)); count > 0 && !response.NoReply {
+			response.Markdown += fmt.Sprintf("\n\n已取消 %d 条排队消息。", count)
+		}
+	}
+}
+
+// Only operations that retire the current work can discard pending input.
+func cancelledQueueScope(response CommandResponse, current string) string {
+	switch {
+	case response.Stop != nil:
+		return response.Stop.Scope
+	case response.Session != nil && response.Session.SessionCleared,
+		response.Workspace != nil && response.Workspace.SessionCleared,
+		response.Resume != nil && response.Resume.Applied:
+		return current
+	}
+	return ""
 }
 
 func (i *managedLarkIntake) refreshKnownChatsForCommand(ctx context.Context, content string) {
@@ -742,6 +764,7 @@ func (i *managedLarkIntake) dispatchCardActionNow(ctx context.Context, input Car
 	if result.Outcome == CardDispatchCommand {
 		if response, ok := result.CommandResponse.(CommandResponse); ok && response.Handled {
 			scope := toInternalLarkScope(result.Scope)
+			i.applyQueueCommand(&response, scope.Key)
 			msg := managedCardActionMessage(input, scope)
 			if !submittedAt.IsZero() {
 				i.waitCardActionSettle(ctx, submittedAt)
@@ -828,18 +851,19 @@ func (i *managedLarkIntake) handleBatch(ctx context.Context, batch appintake.Bat
 		defer i.queue.Unblock(batch.Scope.Key)
 	}
 	messages = i.resolveMergedForwardMessages(ctx, batch.Scope, messages)
-	attachments, err := i.resolveAttachments(ctx, runtimeConfig.profile, messages)
+	quotes := i.resolveQuotedMessages(ctx, batch.Scope, messages)
+	attachments, err := i.resolveAttachments(ctx, runtimeConfig.profile, messages, quotes)
 	if err != nil {
 		i.recordError(ctx, err, map[string]any{"phase": "managed_media", "scope": batch.Scope.Key})
 		return i.sendMarkdown(ctx, first.ChatID, "暂不支持处理这条消息里的附件。请先发纯文本，或使用支持媒体下载的 Lark transport。", managedReplyOptions(last, batch.Scope))
 	}
 	i.recordAttachmentDecision(ctx, batch.Scope.Key, attachments)
-	quotes := i.resolveQuotedMessages(ctx, batch.Scope, messages)
 
+	prompt := i.buildMessagePrompt(ctx, messages, attachments, quotes)
 	run, err := i.client.RunWithProfile(ctx, RunInput{
 		ScopeID:     batch.Scope.Key,
 		Scope:       managedRunScope(first),
-		Prompt:      i.buildMessagePrompt(ctx, messages, attachments, quotes),
+		Prompt:      prompt,
 		WorkingDir:  i.cwdFor(batch.Scope.Key),
 		Access:      decision,
 		Attachments: managedRunAttachments(attachments),
@@ -1072,13 +1096,13 @@ func (i *managedLarkIntake) buildMessagePrompt(ctx context.Context, messages []a
 	userMessages := append([]appintake.MessageInput(nil), messages...)
 	var forwarded []BridgePromptQuotedMessage
 	for idx, msg := range messages {
-		if msg.RawContentType == "merge_forward" && msg.Content != "" {
-			forwarded = append(forwarded, BridgePromptQuotedMessage{MessageID: msg.MessageID, SenderID: msg.Sender.OpenID, SenderName: msg.Sender.Name, RawContentType: msg.RawContentType, Content: msg.Content})
+		if msg.RawContentType == "merge_forward" {
+			forwarded = append(forwarded, BridgePromptQuotedMessage{Unavailable: msg.Content == "", MessageID: msg.MessageID, SenderID: msg.Sender.OpenID, SenderName: msg.Sender.Name, RawContentType: msg.RawContentType, Content: msg.Content})
 			userMessages[idx].Content = "合并转发内容见 forwarded_messages。"
 		}
 	}
 	// CLI adapter 提供运行规则，并控制附加内容的篇幅。
-	return BuildAgentPromptRaw(BuildAgentPromptInput{
+	input := BuildAgentPromptInput{
 		Context: BridgePromptContext{
 			ChatID:     first.ChatID,
 			ChatType:   string(first.ChatType),
@@ -1091,16 +1115,44 @@ func (i *managedLarkIntake) buildMessagePrompt(ctx context.Context, messages []a
 			Mentions:   managedPromptMentions(messages, identity.OpenID),
 			Source:     BridgePromptSourceIM,
 		},
-		UserInput:         managedUserInput(userMessages),
+
 		QuotedMessages:    quotes,
 		ForwardedMessages: forwarded,
 		InteractiveCards:  managedPromptInteractiveCards(messages),
 		Attachments:       managedPromptAttachments(attachments),
-	})
+	}
+	if len(userMessages) == 1 {
+		input.Context.ReplyTo = managedReplyQuoteTarget(first)
+		input.UserInput = managedUserInput(userMessages[0])
+	} else {
+		input.Context.MessageIDs = nil
+		for _, msg := range userMessages {
+			input.Messages = append(input.Messages, BridgePromptMessage{
+				MessageID: msg.MessageID, SenderID: msg.Sender.OpenID, SenderName: msg.Sender.Name,
+				SenderType: managedPromptSenderType(msg.SenderType), ReplyTo: managedReplyQuoteTarget(msg),
+				Text: managedUserInput(msg),
+			})
+		}
+	}
+	return BuildAgentPromptRaw(input)
 }
 
-func (i *managedLarkIntake) resolveAttachments(ctx context.Context, profileConfig profile.Config, messages []appintake.MessageInput) ([]appmedia.NormalizedAttachment, error) {
+func (i *managedLarkIntake) resolveAttachments(ctx context.Context, profileConfig profile.Config, messages []appintake.MessageInput, quotes []BridgePromptQuotedMessage) ([]appmedia.NormalizedAttachment, error) {
 	requests := managedResourceRequests(messages)
+	for idx := range quotes {
+		quote := &quotes[idx]
+		if len(quote.Resources) == 0 {
+			continue
+		}
+		// Resolve quoted media under its original ID and share the current turn's limits.
+		src := toInternalLarkMessageInput(LarkMessageInput{MessageID: quote.MessageID, Resources: quote.Resources})
+		quote.Content = strings.TrimSpace(managedStripAttachmentRefs(quote.Content, managedMessageFileKeys(src)))
+		if i.media == nil {
+			quote.Unavailable = true
+			continue
+		}
+		requests = append(requests, managedResourceRequests([]appintake.MessageInput{src})...)
+	}
 	if len(requests) == 0 {
 		return nil, nil
 	}
@@ -1205,9 +1257,6 @@ func (i *managedLarkIntake) ActiveRun(_ context.Context, scope string) (CardActi
 }
 
 func (i *managedLarkIntake) resolveQuotedMessages(ctx context.Context, scope appintake.Scope, messages []appintake.MessageInput) []BridgePromptQuotedMessage {
-	if i.quoteResolver == nil {
-		return nil
-	}
 	batchIDs := make(map[string]struct{}, len(messages))
 	for _, msg := range messages {
 		if msg.MessageID != "" {
@@ -1217,7 +1266,7 @@ func (i *managedLarkIntake) resolveQuotedMessages(ctx context.Context, scope app
 	seen := map[string]struct{}{}
 	out := []BridgePromptQuotedMessage{}
 	for _, msg := range messages {
-		targetID := managedReplyQuoteTarget(msg, scope)
+		targetID := managedReplyQuoteTarget(msg)
 		if targetID == "" {
 			continue
 		}
@@ -1228,6 +1277,11 @@ func (i *managedLarkIntake) resolveQuotedMessages(ctx context.Context, scope app
 			continue
 		}
 		seen[targetID] = struct{}{}
+		unavailable := BridgePromptQuotedMessage{MessageID: targetID, Unavailable: true}
+		if i.quoteResolver == nil {
+			out = append(out, unavailable)
+			continue
+		}
 		quote, ok, err := i.quoteResolver.ResolveLarkQuote(ctx, LarkQuoteTarget{
 			MessageID:       targetID,
 			ChatID:          msg.ChatID,
@@ -1240,23 +1294,29 @@ func (i *managedLarkIntake) resolveQuotedMessages(ctx context.Context, scope app
 		})
 		if err != nil {
 			i.recordError(ctx, err, map[string]any{"phase": "managed_quote", "messageId": targetID, "scope": scope.Key})
+		}
+		if err != nil || !ok || (quote.MessageID != "" && quote.MessageID != targetID) || (strings.TrimSpace(quote.Content) == "" && len(quote.Resources) == 0) {
+			out = append(out, unavailable)
 			continue
 		}
-		if ok {
-			out = append(out, quote)
-		}
+		quote.MessageID = targetID
+		out = append(out, quote)
 	}
 	return out
 }
 
 func (i *managedLarkIntake) resolveMergedForwardMessages(ctx context.Context, scope appintake.Scope, messages []appintake.MessageInput) []appintake.MessageInput {
-	if i.quoteResolver == nil {
-		return messages
-	}
 	out := append([]appintake.MessageInput(nil), messages...)
 	for idx := range out {
 		msg := &out[idx]
-		if msg.RawContentType != "merge_forward" || msg.MessageID == "" {
+		if msg.RawContentType != "merge_forward" {
+			continue
+		}
+		if strings.HasPrefix(strings.TrimSpace(msg.Content), "<forwarded_messages>") && strings.HasSuffix(strings.TrimSpace(msg.Content), "</forwarded_messages>") {
+			continue
+		}
+		msg.Content = ""
+		if i.quoteResolver == nil || msg.MessageID == "" {
 			continue
 		}
 		forwarded, ok, err := i.quoteResolver.ResolveLarkQuote(ctx, LarkQuoteTarget{
@@ -1273,7 +1333,7 @@ func (i *managedLarkIntake) resolveMergedForwardMessages(ctx context.Context, sc
 			i.recordError(ctx, err, map[string]any{"phase": "managed_merge_forward", "messageId": msg.MessageID, "scope": scope.Key})
 			continue
 		}
-		if ok && strings.TrimSpace(forwarded.Content) != "" {
+		if ok && (forwarded.MessageID == "" || forwarded.MessageID == msg.MessageID) && strings.TrimSpace(forwarded.Content) != "" {
 			msg.Content = forwarded.Content
 		}
 	}
@@ -1829,56 +1889,28 @@ func managedReplyOptions(msg appintake.MessageInput, scope appintake.Scope) Lark
 	return opts
 }
 
-func managedReplyQuoteTarget(msg appintake.MessageInput, scope appintake.Scope) string {
-	replyTo := msg.ReplyToMessageID
-	if replyTo == "" {
-		replyTo = msg.ParentID
+func managedReplyQuoteTarget(msg appintake.MessageInput) string {
+	if msg.ReplyToMessageID != "" {
+		return msg.ReplyToMessageID
 	}
-	if replyTo == "" {
-		return ""
+	if msg.ParentID != "" {
+		return msg.ParentID
 	}
-	isTopic := scope.ChatMode == appintake.ChatModeTopic || msg.ResolvedMode == appintake.ChatModeTopic || msg.ThreadID != ""
-	if isTopic && msg.ThreadID != "" && msg.RootID != "" && replyTo == msg.RootID {
-		return ""
+	if msg.ThreadID != "" && msg.RootID != msg.MessageID {
+		return msg.RootID
 	}
-	return replyTo
+	return ""
 }
 
-func managedUserInput(messages []appintake.MessageInput) string {
-	annotate := len(messages) > 1
-	fileKeys := managedMessageFileKeys(messages)
-	parts := make([]string, 0, len(messages))
-	for _, msg := range messages {
-		text := strings.TrimSpace(managedStripAttachmentRefs(msg.Content, fileKeys))
-		if text == "" {
-			continue
-		}
-		if annotate {
-			text = managedSenderAnnotation(msg) + " " + text
-		}
-		parts = append(parts, text)
+func managedUserInput(msg appintake.MessageInput) string {
+	text := strings.TrimSpace(managedStripAttachmentRefs(msg.Content, managedMessageFileKeys(msg)))
+	if text != "" {
+		return text
 	}
-	if len(parts) > 0 {
-		return strings.Join(parts, "\n\n")
+	if len(msg.Resources) > 0 {
+		return "请看这条消息的附件。"
 	}
-	for _, msg := range messages {
-		if len(msg.Resources) > 0 {
-			return "请看下面的附件。"
-		}
-	}
-	return "（对方发来一条没有正文的消息——通常是只 @ 了你的唤醒（ping）。请简短回应。）"
-}
-
-func managedSenderAnnotation(msg appintake.MessageInput) string {
-	name := msg.Sender.Name
-	if name == "" {
-		name = msg.Sender.OpenID
-	}
-	senderType := managedPromptSenderType(msg.SenderType)
-	if senderType != "" {
-		return "[" + name + " (" + string(senderType) + ")]:"
-	}
-	return "[" + name + "]:"
+	return "（这条消息没有正文。）"
 }
 
 func managedPromptSenderType(senderType appintake.SenderType) BridgePromptSenderType {
@@ -1892,16 +1924,14 @@ func managedPromptSenderType(senderType appintake.SenderType) BridgePromptSender
 	}
 }
 
-func managedMessageFileKeys(messages []appintake.MessageInput) []string {
-	out := []string{}
-	for _, msg := range messages {
-		for _, resource := range msg.Resources {
-			if resource.ID != "" {
-				out = append(out, resource.ID)
-			}
+func managedMessageFileKeys(msg appintake.MessageInput) []string {
+	var keys []string
+	for _, resource := range msg.Resources {
+		if resource.ID != "" {
+			keys = append(keys, resource.ID)
 		}
 	}
-	return out
+	return keys
 }
 
 func managedStripAttachmentRefs(text string, fileKeys []string) string {

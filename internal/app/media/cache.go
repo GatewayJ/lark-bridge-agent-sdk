@@ -59,20 +59,28 @@ func (c *Cache) Resolve(ctx context.Context, items []ResourceRequest, options Re
 		}
 	}
 
-	candidates := make([]AttachmentCandidate, 0, len(items))
+	budget := attachmentBudget{policy: normalizePolicy(options.AttachmentPolicyOptions)}
+	normalized := make([]NormalizedAttachment, 0, len(items))
 	for _, item := range items {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		if budget.count >= budget.policy.MaxCount {
+			normalized = append(normalized, rejectedResource(item, "too-many-attachments"))
+			continue
+		}
 		candidate, err := c.resolveOne(ctx, item)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			normalized = append(normalized, rejectedResource(item, "download-failed"))
 			continue
 		}
 		if candidate != nil {
-			candidates = append(candidates, *candidate)
+			normalized = append(normalized, budget.normalize(*candidate))
 		}
 	}
-	normalized := NormalizeAttachments(candidates, options.AttachmentPolicyOptions)
 	if err := removeRejectedResolvedFiles(normalized); err != nil {
 		return nil, err
 	}
@@ -82,6 +90,16 @@ func (c *Cache) Resolve(ctx context.Context, items []ResourceRequest, options Re
 		}
 	}
 	return normalized, nil
+}
+
+func rejectedResource(item ResourceRequest, reason string) NormalizedAttachment {
+	return reject(NormalizedAttachment{
+		AttachmentCandidate: AttachmentCandidate{
+			Kind: item.Resource.Type, Source: "lark", SourceMessageID: item.MessageID,
+			SourceFileKey: item.Resource.FileKey, OriginalName: item.Resource.FileName,
+		},
+		Requiredness: normalizeRequiredness(item.Resource.Requiredness),
+	}, reason)
 }
 
 func (c *Cache) resolveOne(ctx context.Context, item ResourceRequest) (*AttachmentCandidate, error) {

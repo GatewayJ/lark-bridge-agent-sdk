@@ -40,7 +40,8 @@ const (
 
 	oapiQuoteCardContentType       = "user_card_content"
 	oapiInteractiveCardPlaceholder = "[interactive card]"
-	oapiMaxForwardedQuoteMessages  = 50
+	oapiMaxForwardRequests         = 50
+	oapiMaxForwardDepth            = 50
 )
 
 var (
@@ -1088,11 +1089,13 @@ func (t *OAPITransport) quoteMessageFromOAPIItems(ctx context.Context, items []*
 		return QuoteMessage{}, false, nil
 	}
 	msgType := oapiMessageType(parent)
-	content, err := t.renderOAPIQuoteContent(ctx, parent, buildOAPIForwardChildren(items), newForwardLimit(), visited)
-	if err != nil {
-		return QuoteMessage{}, false, err
+	content, resources := parseOAPIQuote(parent)
+	if msgType == "merge_forward" {
+		tree := &forwardTree{children: buildOAPIForwardChildren(items), fetched: visited, expanded: make(map[string]bool)}
+		content = t.renderOAPIForwardedMessages(ctx, messageID, tree, 0)
 	}
 	return QuoteMessage{
+		Resources:      resources,
 		MessageID:      messageID,
 		SenderID:       oapiMessageSenderID(parent),
 		SenderName:     oapiMessageSenderName(parent),
@@ -1102,59 +1105,48 @@ func (t *OAPITransport) quoteMessageFromOAPIItems(ctx context.Context, items []*
 	}, true, nil
 }
 
-func (t *OAPITransport) renderOAPIQuoteContent(ctx context.Context, message *larkim.Message, children map[string][]*larkim.Message, remaining *int, visited map[string]struct{}) (string, error) {
-	msgType := oapiMessageType(message)
-	raw := oapiMessageBodyContent(message)
-	switch msgType {
-	case "merge_forward":
-		return t.renderOAPIForwardedMessages(ctx, message, children, remaining, visited)
-	case "interactive":
-		flattened, _ := parseOAPIMessageContent(msgType, raw)
-		return expandOAPIInteractiveCard(flattened, raw), nil
-	default:
-		content, _ := parseOAPIMessageContent(msgType, raw)
-		return content, nil
-	}
-}
-
-func (t *OAPITransport) renderOAPIForwardedMessages(ctx context.Context, parent *larkim.Message, children map[string][]*larkim.Message, remaining *int, visited map[string]struct{}) (string, error) {
-	parentID := stringValue(parent.MessageId)
-	if err := t.ensureOAPIForwardChildren(ctx, parentID, children, visited); err != nil {
-		return "", err
-	}
-	parts := []string{"<forwarded_messages>"}
-	for _, child := range children[parentID] {
-		if remaining != nil && *remaining <= 0 {
-			break
-		}
-		rendered, err := t.renderOAPIForwardedMessage(ctx, child, children, remaining, visited)
-		if err != nil {
-			return "", err
-		}
-		if rendered != "" {
-			parts = append(parts, rendered)
-		}
-	}
-	parts = append(parts, "</forwarded_messages>")
-	return strings.Join(parts, "\n"), nil
-}
-
-func (t *OAPITransport) renderOAPIForwardedMessage(ctx context.Context, message *larkim.Message, children map[string][]*larkim.Message, remaining *int, visited map[string]struct{}) (string, error) {
-	if message == nil {
+func parseOAPIQuote(message *larkim.Message) (string, []appintake.Resource) {
+	kind, raw := oapiMessageType(message), oapiMessageBodyContent(message)
+	if kind == "merge_forward" {
 		return "", nil
 	}
-	if remaining != nil {
-		if *remaining <= 0 {
-			return "", nil
+	content, media := parseOAPIMessageContent(kind, raw)
+	switch kind {
+	case "interactive":
+		return expandOAPIInteractiveCard(content, raw), nil
+	case "image", "post":
+		return content, mapOAPIResources(media)
+	}
+	return content, nil
+}
+
+type forwardTree struct {
+	children map[string][]*larkim.Message
+	fetched  map[string]struct{}
+	expanded map[string]bool
+}
+
+// Limit recursive lookups, keeping all siblings already returned by Lark.
+func (t *OAPITransport) renderOAPIForwardedMessages(ctx context.Context, id string, tree *forwardTree, depth int) string {
+	const incomplete = "<forwarded_messages incomplete=\"true\"/>"
+	if id == "" || depth >= oapiMaxForwardDepth || tree.expanded[id] {
+		return incomplete
+	}
+	tree.expanded[id] = true
+	if err := t.ensureOAPIForwardChildren(ctx, id, tree.children, tree.fetched); err != nil || len(tree.children[id]) == 0 {
+		return incomplete
+	}
+	var out strings.Builder
+	out.WriteString("<forwarded_messages>\n")
+	for _, child := range tree.children[id] {
+		content, _ := parseOAPIQuote(child)
+		if oapiMessageType(child) == "merge_forward" {
+			content = t.renderOAPIForwardedMessages(ctx, stringValue(child.MessageId), tree, depth+1)
 		}
-		*remaining = *remaining - 1
+		fmt.Fprintf(&out, "<forwarded_message %s>\n%s\n</forwarded_message>\n", strings.Join(oapiForwardedMessageAttrs(child), " "), content)
 	}
-	attrs := oapiForwardedMessageAttrs(message)
-	content, err := t.renderOAPIQuoteContent(ctx, message, children, remaining, visited)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("<forwarded_message %s>\n%s\n</forwarded_message>", strings.Join(attrs, " "), content), nil
+	out.WriteString("</forwarded_messages>")
+	return out.String()
 }
 
 func buildOAPIForwardChildren(items []*larkim.Message) map[string][]*larkim.Message {
@@ -1183,7 +1175,7 @@ func (t *OAPITransport) ensureOAPIForwardChildren(ctx context.Context, messageID
 	if _, ok := visited[messageID]; ok {
 		return nil
 	}
-	if len(visited) >= oapiMaxForwardedQuoteMessages {
+	if len(visited) >= oapiMaxForwardRequests {
 		return nil
 	}
 	visited[messageID] = struct{}{}
@@ -1294,11 +1286,6 @@ func oapiMessageCreatedAt(message *larkim.Message) string {
 		return ""
 	}
 	return time.UnixMilli(ms).UTC().Format("2006-01-02T15:04:05.000Z")
-}
-
-func newForwardLimit() *int {
-	limit := oapiMaxForwardedQuoteMessages
-	return &limit
 }
 
 func escapeOAPIQuoteAttr(value string) string {

@@ -176,6 +176,9 @@ func (s *Service) Handle(ctx context.Context, input intake.CommentInput) (Result
 		ReplyID: input.ReplyID,
 		Replies: thread.Replies,
 	})
+	if !ok && input.ReplyID != "" {
+		return base.skip("reply-not-found"), nil
+	}
 	if !ok || parsed.Question == "" {
 		return base.skip("empty-question"), nil
 	}

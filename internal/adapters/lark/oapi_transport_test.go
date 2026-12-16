@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -550,6 +551,8 @@ func TestOAPITransportResolveLarkQuoteTextInteractiveAndMergeForward(t *testing.
 		switch r.URL.Path {
 		case "/open-apis/auth/v3/tenant_access_token/internal":
 			writeOAPIJSON(t, w, map[string]any{"code": 0, "msg": "ok", "tenant_access_token": "tenant-token", "expire": 7200})
+		case "/open-apis/im/v1/messages/om_image":
+			writeOAPIQuoteMessage(t, w, oapiQuoteTestMessage("om_image", "image", `{"image_key":"image1"}`, "", "ou_sender", "Alice", "1000"))
 		case "/open-apis/im/v1/messages/om_text":
 			assertOAPIQuoteQuery(t, r)
 			writeOAPIQuoteMessage(t, w,
@@ -580,6 +583,10 @@ func TestOAPITransportResolveLarkQuoteTextInteractiveAndMergeForward(t *testing.
 	})
 	transport := newOAPICommentTestTransport(t, server)
 
+	image, ok, err := transport.ResolveLarkQuote(context.Background(), QuoteTarget{MessageID: "om_image"})
+	if err != nil || !ok || len(image.Resources) != 1 || image.Resources[0].ID != "image1" || image.Resources[0].Kind != "image" {
+		t.Fatalf("quoted image=%+v err=%v", image, err)
+	}
 	text, ok, err := transport.ResolveLarkQuote(context.Background(), QuoteTarget{MessageID: "om_text"})
 	if err != nil {
 		t.Fatalf("ResolveLarkQuote text error = %v", err)
@@ -947,4 +954,33 @@ type recordingLarkHandler struct {
 func (h *recordingLarkHandler) HandleLarkTransportEvent(_ context.Context, event IncomingEvent) error {
 	h.events = append(h.events, event)
 	return nil
+}
+
+func TestOAPIForwardRetainsAllSiblingsAndMarksIncompleteBranches(t *testing.T) {
+	message := func(id, kind, body, parentID string) *larkim.Message {
+		t.Helper()
+		raw, err := json.Marshal(oapiQuoteTestMessage(id, kind, body, parentID, "ou_a", "user", "1600000000000"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var item larkim.Message
+		if err := json.Unmarshal(raw, &item); err != nil {
+			t.Fatal(err)
+		}
+		return &item
+	}
+	top := message("root", "merge_forward", "{}", "")
+	items := []*larkim.Message{top}
+	for n := 1; n <= 55; n++ {
+		items = append(items, message(fmt.Sprint(n), "text", fmt.Sprintf("{\"text\":\"TEST_%02d\"}", n), "root"))
+	}
+	items = append(items, message("root", "merge_forward", "{}", "root"), message("empty", "merge_forward", "{}", "root"))
+	transport := new(OAPITransport)
+	quote, ok, err := transport.quoteMessageFromOAPIItems(context.Background(), items, map[string]struct{}{"root": {}, "empty": {}})
+	if !ok || err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(quote.Content, "TEST_") != 55 || !strings.Contains(quote.Content, "TEST_55") || strings.Count(quote.Content, "incomplete=\"true\"") != 2 {
+		t.Fatalf("forwarded messages = %s", quote.Content)
+	}
 }

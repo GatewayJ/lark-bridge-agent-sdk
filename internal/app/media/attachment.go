@@ -34,46 +34,40 @@ var mimeExt = map[string]string{
 }
 
 func NormalizeAttachments(candidates []AttachmentCandidate, options AttachmentPolicyOptions) []NormalizedAttachment {
-	policy := normalizePolicy(options)
+	budget := attachmentBudget{policy: normalizePolicy(options)}
 	out := make([]NormalizedAttachment, 0, len(candidates))
-	acceptedCount := 0
-	var acceptedBytes int64
-
 	for _, candidate := range candidates {
-		base := NormalizedAttachment{
-			AttachmentCandidate: candidate,
-			Path:                candidate.AbsPath,
-			Requiredness:        normalizeRequiredness(candidate.Requiredness),
-		}
-		if decision, reason, ok := earlyDecision(candidate); ok {
-			base.Decision = decision
-			base.RejectionReason = reason
-			out = append(out, base)
-			continue
-		}
-		if acceptedCount >= policy.MaxCount {
-			out = append(out, reject(base, "too-many-attachments"))
-			continue
-		}
-		if candidate.Size > policy.MaxFileBytes {
-			out = append(out, reject(base, "file-too-large"))
-			continue
-		}
-		if candidate.Kind == AttachmentKindImage && candidate.Size > policy.ImageMaxBytes {
-			out = append(out, reject(base, "image-too-large"))
-			continue
-		}
-		if acceptedBytes+candidate.Size > policy.MaxBytes {
-			out = append(out, reject(base, "run-too-large"))
-			continue
-		}
-
-		acceptedCount++
-		acceptedBytes += candidate.Size
-		base.Decision = AttachmentAccepted
-		out = append(out, base)
+		out = append(out, budget.normalize(candidate))
 	}
 	return out
+}
+
+type attachmentBudget struct {
+	policy AttachmentPolicyOptions
+	count  int
+	bytes  int64
+}
+
+func (b *attachmentBudget) normalize(candidate AttachmentCandidate) NormalizedAttachment {
+	base := NormalizedAttachment{AttachmentCandidate: candidate, Path: candidate.AbsPath, Requiredness: normalizeRequiredness(candidate.Requiredness)}
+	if decision, reason, ok := earlyDecision(candidate); ok {
+		base.Decision, base.RejectionReason = decision, reason
+		return base
+	}
+	switch {
+	case b.count >= b.policy.MaxCount:
+		return reject(base, "too-many-attachments")
+	case candidate.Size > b.policy.MaxFileBytes:
+		return reject(base, "file-too-large")
+	case candidate.Kind == AttachmentKindImage && candidate.Size > b.policy.ImageMaxBytes:
+		return reject(base, "image-too-large")
+	case candidate.Size > b.policy.MaxBytes-b.bytes:
+		return reject(base, "run-too-large")
+	}
+	b.count++
+	b.bytes += candidate.Size
+	base.Decision = AttachmentAccepted
+	return base
 }
 
 func SafeExtensionForMIME(mime string) string {

@@ -7,6 +7,7 @@ import (
 )
 
 type userInputSection struct {
+	Messages    []BridgePromptMessage    `json:"messages,omitempty"`
 	Text        string                   `json:"text"`
 	Attachments []BridgePromptAttachment `json:"attachments,omitempty"`
 }
@@ -34,6 +35,7 @@ func BuildAgentPrompt(input BuildAgentPromptInput) string {
 
 	sections = append(sections, PromptSection("user_input", userInputSection{
 		Text:        input.UserInput,
+		Messages:    input.Messages,
 		Attachments: input.Attachments,
 	}))
 

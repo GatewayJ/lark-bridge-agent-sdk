@@ -492,3 +492,24 @@ func TestHandleRepliesOnceWithCodeIntact(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractQuestionDoesNotSubstituteAnotherReply(t *testing.T) {
+	replies := []Reply{{ReplyID: "other", Content: ReplyContent{Elements: []ReplyElement{{Type: "text_run", TextRun: &ReplyTextRun{Text: "wrong question"}}}}}}
+	if out, ok := ExtractCommentQuestionFromReplies(ExtractQuestionInput{ReplyID: "requested", Replies: replies}); ok {
+		t.Fatalf("matched wrong reply: %#v", out)
+	}
+	if out, ok := ExtractCommentQuestionFromReplies(ExtractQuestionInput{Replies: replies}); !ok || out.TargetReplyID != "other" {
+		t.Fatalf("missing default reply: %#v", out)
+	}
+}
+
+func TestHandleSkipsMissingTargetReply(t *testing.T) {
+	ports := newFakeCommentPorts()
+	executor := &fakeCommentExecutor{}
+	input := testCommentInput()
+	input.ReplyID = "missing"
+	result, err := newTestService(t, ports, executor, nil).Handle(context.Background(), input)
+	if err != nil || result.Status != ResultSkipped || result.Reason != "reply-not-found" || executor.calls != 0 || len(ports.replies) != 0 {
+		t.Fatalf("missing reply dispatched: %+v, %v", result, err)
+	}
+}

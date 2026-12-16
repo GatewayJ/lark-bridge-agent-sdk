@@ -26,7 +26,17 @@ type BridgePromptMention struct {
 	IsBot  *bool  `json:"isBot,omitempty"`
 }
 
+type BridgePromptMessage struct {
+	MessageID  string                 `json:"messageId"`
+	SenderID   string                 `json:"senderId"`
+	SenderName string                 `json:"senderName,omitempty"`
+	SenderType BridgePromptSenderType `json:"senderType,omitempty"`
+	ReplyTo    string                 `json:"replyTo,omitempty"`
+	Text       string                 `json:"text"`
+}
+
 type BridgePromptContext struct {
+	ReplyTo    string                 `json:"replyTo,omitempty"`
 	ChatID     string                 `json:"chatId"`
 	ChatType   string                 `json:"chatType"`
 	SenderID   string                 `json:"senderId"`
@@ -40,6 +50,7 @@ type BridgePromptContext struct {
 }
 
 type BridgePromptQuotedMessage struct {
+	Unavailable    bool   `json:"unavailable,omitempty"`
 	MessageID      string `json:"messageId"`
 	SenderID       string `json:"senderId"`
 	SenderName     string `json:"senderName,omitempty"`
@@ -74,6 +85,7 @@ type BridgePromptAttachment struct {
 }
 
 type BuildAgentPromptInput struct {
+	Messages          []BridgePromptMessage
 	Context           BridgePromptContext
 	Instructions      []string
 	UserInput         string

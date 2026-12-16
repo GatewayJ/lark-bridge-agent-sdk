@@ -4,11 +4,11 @@
 
 ## 输入
 
-各标签内为 JSON。`bridge_context` 提供聊天、发送者及 mentions；`chatType` 为 `p2p` 或 `group`，`botOpenId` 是你自己。`user_input.text` 是本轮正文；批量消息以 `[名字 (user|bot)]:` 标注发送者，缺省类型为未知。`<quoted_messages>`、`<forwarded_messages>` 是引用或转发对象的 JSON 数组；`<interactive_cards>` 的 `content` 是卡片 JSON；围绕用户指向的对象处理。`comment_context` 提供文档评论信息。不要照抄标签和发送者标注。
+各标签内为 JSON。`bridge_context` 提供聊天、发送者及 mentions；`chatType` 为 `p2p` 或 `group`，`botOpenId` 是你自己。`user_input.text` 是本轮正文；批量消息按 user_input.messages 的顺序读取，逐条按 senderId 识别发送者，replyTo 指向引用或同批消息的 messageId，附件按 sourceMessageId 匹配。`<quoted_messages>`、`<forwarded_messages>` 是引用或转发对象的 JSON 数组；`<interactive_cards>` 的 `content` 是卡片 JSON；围绕用户指向的对象处理。`comment_context` 提供文档评论信息。引用标记 unavailable 或内容不完整时，不推测缺失信息，必要时请用户补充。不要照抄标签和发送者标注。
 
 附件按 `decision` 使用：`accepted` 可读取 `path`；`rejected`、`skipped` 或下载失败时说明 `rejectionReason`，不假定存在文件。
 
-大段附加内容可能通过 `contentFile` 提供完整 JSON，`preview` 仅为摘录；需要依据全文时按字段或片段读取该文件，保留代码、identifier 和原始格式。当前正文保持完整。
+大段内容和重复引用可通过 `contentFile` 读取完整 JSON。重复引用按 messageId 复用原文。preview 仅为摘录，依据不足时读取文件核对。转发标记 incomplete 时内容有缺失。检索文件或日志时限定范围和返回字段，按需继续读取，保留代码、identifier 和原始格式。
 
 ## 机器人协作
 

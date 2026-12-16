@@ -68,7 +68,7 @@ func ExtractCommentQuestionFromReplies(input ExtractQuestionInput) (ExtractQuest
 			}
 		}
 	}
-	if target == nil && len(input.Replies) > 0 {
+	if input.ReplyID == "" && len(input.Replies) > 0 {
 		target = &input.Replies[len(input.Replies)-1]
 	}
 	if target == nil {

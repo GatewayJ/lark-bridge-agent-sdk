@@ -645,7 +645,14 @@ func (t *OAPILarkTransport) ResolveLarkQuote(ctx context.Context, target LarkQuo
 		return BridgePromptQuotedMessage{}, false, ErrNilLarkTransport
 	}
 	message, ok, err := t.inner.ResolveLarkQuote(ctx, toInternalLarkQuoteTarget(target))
-	return fromInternalBridgePromptQuotedMessage(message), ok, fromInternalLarkError(err)
+	out := BridgePromptQuotedMessage{
+		MessageID: message.MessageID, SenderID: message.SenderID, SenderName: message.SenderName,
+		CreatedAt: message.CreatedAt, RawContentType: message.RawContentType, Content: message.Content,
+	}
+	for _, resource := range message.Resources {
+		out.Resources = append(out.Resources, LarkResource(resource))
+	}
+	return out, ok, fromInternalLarkError(err)
 }
 
 func (t *OAPILarkTransport) HasLarkScope(ctx context.Context, appID string, scope string) (bool, error) {

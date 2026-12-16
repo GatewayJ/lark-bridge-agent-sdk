@@ -721,7 +721,7 @@ printf '%s\n' '{"type":"turn.completed"}'
 	}
 }
 
-func TestBridgeManagedLarkIntakeSkipsTopicRootQuote(t *testing.T) {
+func TestBridgeManagedLarkIntakeResolvesTopicRootQuote(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fake uses POSIX sh")
 	}
@@ -792,12 +792,15 @@ printf '%s\n' '{"type":"turn.completed"}'
 	_ = waitBridgeUpdatedMessages(t, transport, 1)
 	select {
 	case target := <-targets:
-		t.Fatalf("quote resolver called for topic root: %#v", target)
+		if target.MessageID != "om_topic_root" {
+			t.Fatalf("unexpected quote target: %#v", target)
+		}
 	default:
+		t.Fatal("missing topic root lookup")
 	}
 	prompt := readBridgeFile(t, filepath.Join(cwd, "prompt.txt"))
-	if strings.Contains(prompt, "\n<quoted_messages>\n") || strings.Contains(prompt, "topic root content") {
-		t.Fatalf("topic root quote leaked into prompt:\n%s", prompt)
+	if !strings.Contains(prompt, "\n<quoted_messages>\n") || !strings.Contains(prompt, "topic root content") {
+		t.Fatalf("missing topic root quote:\n%s", prompt)
 	}
 	if !strings.Contains(prompt, `"threadId":"omt_topic"`) {
 		t.Fatalf("topic prompt missing thread id:\n%s", prompt)

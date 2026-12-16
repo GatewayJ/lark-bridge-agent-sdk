@@ -7,7 +7,6 @@ import (
 	appdispatch "github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/carddispatch"
 	appintake "github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/intake"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/larkcli"
-	internalprompt "github.com/GatewayJ/lark-bridge-agent-sdk/internal/presentation/prompt"
 )
 
 const GroupMsgScope = "im:message.group_msg"
@@ -41,7 +40,15 @@ type CarrierThreadResolver interface {
 	ResolveCarrierThreadID(ctx context.Context, chatID, messageID string) (string, error)
 }
 
-type QuoteMessage = internalprompt.BridgePromptQuotedMessage
+type QuoteMessage struct {
+	MessageID      string
+	SenderID       string
+	SenderName     string
+	CreatedAt      string
+	RawContentType string
+	Content        string
+	Resources      []appintake.Resource
+}
 
 type QuoteTarget struct {
 	MessageID       string

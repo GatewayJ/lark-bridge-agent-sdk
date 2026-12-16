@@ -17,7 +17,17 @@ type BridgePromptMention struct {
 	IsBot  *bool  `json:"isBot,omitempty"`
 }
 
+type BridgePromptMessage struct {
+	MessageID  string                 `json:"messageId"`
+	SenderID   string                 `json:"senderId"`
+	SenderName string                 `json:"senderName,omitempty"`
+	SenderType BridgePromptSenderType `json:"senderType,omitempty"`
+	ReplyTo    string                 `json:"replyTo,omitempty"`
+	Text       string                 `json:"text"`
+}
+
 type BridgePromptContext struct {
+	ReplyTo    string                 `json:"replyTo,omitempty"`
 	ChatID     string                 `json:"chatId"`
 	ChatType   string                 `json:"chatType"`
 	SenderID   string                 `json:"senderId"`
@@ -31,12 +41,14 @@ type BridgePromptContext struct {
 }
 
 type BridgePromptQuotedMessage struct {
-	MessageID      string `json:"messageId"`
-	SenderID       string `json:"senderId"`
-	SenderName     string `json:"senderName,omitempty"`
-	CreatedAt      string `json:"createdAt,omitempty"`
-	RawContentType string `json:"rawContentType"`
-	Content        string `json:"content"`
+	Unavailable    bool           `json:"unavailable,omitempty"`
+	Resources      []LarkResource `json:"-"`
+	MessageID      string         `json:"messageId"`
+	SenderID       string         `json:"senderId"`
+	SenderName     string         `json:"senderName,omitempty"`
+	CreatedAt      string         `json:"createdAt,omitempty"`
+	RawContentType string         `json:"rawContentType"`
+	Content        string         `json:"content"`
 }
 
 type BridgePromptInteractiveCard struct {
@@ -65,6 +77,7 @@ type BridgePromptAttachment struct {
 }
 
 type BuildAgentPromptInput struct {
+	Messages          []BridgePromptMessage
 	Context           BridgePromptContext
 	Instructions      []string
 	UserInput         string
@@ -122,11 +135,6 @@ func BuildAgentPromptRaw(input BuildAgentPromptInput) string {
 
 func toInternalBuildAgentPromptInput(input BuildAgentPromptInput) internalprompt.BuildAgentPromptInput {
 	out, _ := convertBridgeJSON[internalprompt.BuildAgentPromptInput](input)
-	return out
-}
-
-func fromInternalBridgePromptQuotedMessage(input internalprompt.BridgePromptQuotedMessage) BridgePromptQuotedMessage {
-	out, _ := convertBridgeJSON[BridgePromptQuotedMessage](input)
 	return out
 }
 
