@@ -31,14 +31,18 @@ func TestConfigWorkspaceValidationAndPersistence(t *testing.T) {
 		}
 	}
 	next := t.TempDir()
+	want, err := filepath.EvalSymlinks(next)
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := commandRequest("/config submit", "scope-1", cwd, ChatModeP2P)
 	req.FormValue = map[string]any{"default_workspace": next}
 	response, err := service.Handle(context.Background(), req)
-	if err != nil || !response.Config.Saved || response.Config.Snapshot.DefaultWorkspace != next {
+	if err != nil || !response.Config.Saved || response.Config.Snapshot.DefaultWorkspace != want {
 		t.Fatalf("save: %#v %v", response, err)
 	}
 	data, _ := os.ReadFile(path)
-	if !strings.Contains(string(data), next) {
+	if !strings.Contains(string(data), want) {
 		t.Fatal("directory was not persisted")
 	}
 }

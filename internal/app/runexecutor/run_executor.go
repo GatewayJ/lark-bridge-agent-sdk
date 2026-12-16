@@ -31,6 +31,7 @@ type SubmitRunInput struct {
 	StopGraceMs   int
 	Nowait        bool
 	Observability Observability
+	RecordSession func(agentport.AgentEvent) error
 }
 
 type Observability struct {
@@ -261,7 +262,17 @@ func (e *Executor) submit(ctx context.Context, input SubmitRunInput, start func(
 			}
 		})
 	}
-	execution.fanout = newEventFanout(e.observeRunEvents(run.Events(), logger, dimensions, startedAt), func() {
+	var onSystem func(agentport.AgentEvent)
+	if record := input.RecordSession; record != nil {
+		onSystem = func(event agentport.AgentEvent) {
+			if err := handle.recordSession(event, record); err != nil && logger != nil {
+				fields := cloneRunFields(dimensions)
+				fields["error"] = err.Error()
+				logger.Warn("session.record_failed", fields)
+			}
+		}
+	}
+	execution.fanout = newEventFanout(e.observeRunEvents(run.Events(), logger, dimensions, startedAt), onSystem, func() {
 		execution.cleanup(!handle.Interrupted())
 	})
 	return execution, nil

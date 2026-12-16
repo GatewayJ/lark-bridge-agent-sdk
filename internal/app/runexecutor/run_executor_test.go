@@ -55,6 +55,34 @@ func TestSubmitStartsRunFanoutAndCleansUp(t *testing.T) {
 	}
 }
 
+func TestSessionWriteFailureLoggedBeforePublishingSystemEvent(t *testing.T) {
+	run := newFakeRun("run-1")
+	close(run.exited)
+	logger := &recordingLogger{}
+	opts := testOptions(&fakeAgent{runs: []*fakeRun{run}}, nil, nil)
+	opts.Logger = logger
+	input := testInput("scope-1")
+	input.RecordSession = func(event agentport.AgentEvent) error {
+		return errors.New("catalog unavailable")
+	}
+	ctx := context.Background()
+	execution, err := New(opts).Submit(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.events <- agentport.AgentEvent{Type: agentport.EventSystem}
+	events := collectSubscription(t, execution.Subscribe(ctx), 1)
+	entries := logger.entriesSnapshot()
+	run.events <- doneEvent()
+	if len(events) != 1 || events[0].Type != agentport.EventSystem || len(entries) != 2 ||
+		entries[1].msg != "session.record_failed" || entries[1].fields["error"] != "catalog unavailable" {
+		t.Fatalf("events = %#v, logs = %#v", events, entries)
+	}
+	if replay := collectSubscription(t, execution.Subscribe(ctx), 2); len(replay) != 2 || len(logger.entriesSnapshot()) != 3 {
+		t.Fatal("replaying events should not repeat the session write")
+	}
+}
+
 func TestSubmitLogsRunLifecycleEvents(t *testing.T) {
 	run := newFakeRun("run-1")
 	close(run.exited)

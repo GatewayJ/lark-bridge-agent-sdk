@@ -14,6 +14,7 @@ type CardKitStatusInfo struct {
 	ProfileName         string
 	CWD                 string
 	SessionID           string
+	Model               string
 	EmptySessionText    string
 	SessionStale        bool
 	AgentName           string

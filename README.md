@@ -104,6 +104,18 @@ version with environment variables and signal handling, see
 go test ./...
 ```
 
+## Choose a model for the current conversation
+
+Send `/model` or `/status` to check the current setting. Use `/model <name>`
+to select a model, such as `/model gpt-5.2` for Codex or `/model sonnet` for
+Claude Code. Send `/model default` to restore the CLI default.
+
+You can choose a model before the first message. Changes apply to the next
+turn and preserve history and queued messages. The choice persists across
+bridge restarts for this conversation. Starting a new session with `/new` or
+`/reset`, or resuming a different session, restores the CLI default.
+The CLI checks model availability when the turn starts.
+
 ## Compact a Codex conversation
 
 Send `/compact` to the bot in the conversation you want to compact. The bridge

@@ -8,8 +8,9 @@ import (
 )
 
 type eventFanout struct {
-	source <-chan agentport.AgentEvent
-	onDone func()
+	source   <-chan agentport.AgentEvent
+	onSystem func(agentport.AgentEvent)
+	onDone   func()
 
 	mu      sync.Mutex
 	buffer  []agentport.AgentEvent
@@ -17,11 +18,12 @@ type eventFanout struct {
 	done    bool
 }
 
-func newEventFanout(source <-chan agentport.AgentEvent, onDone func()) *eventFanout {
+func newEventFanout(source <-chan agentport.AgentEvent, onSystem func(agentport.AgentEvent), onDone func()) *eventFanout {
 	fanout := &eventFanout{
-		source:  source,
-		onDone:  onDone,
-		waiters: make(map[chan struct{}]struct{}),
+		source:   source,
+		onSystem: onSystem,
+		onDone:   onDone,
+		waiters:  make(map[chan struct{}]struct{}),
 	}
 	go fanout.pump()
 	return fanout
@@ -78,6 +80,9 @@ func (f *eventFanout) pump() {
 	}()
 
 	for event := range f.source {
+		if event.Type == agentport.EventSystem && f.onSystem != nil {
+			f.onSystem(event)
+		}
 		f.mu.Lock()
 		f.buffer = append(f.buffer, event)
 		f.wakeAllLocked()

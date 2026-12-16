@@ -15,6 +15,7 @@ type StatusInfo struct {
 	ProfileName         string
 	CWD                 string
 	SessionID           string
+	Model               string
 	EmptySessionText    string
 	SessionStale        bool
 	AgentName           string
@@ -107,6 +108,9 @@ func StatusCard(info StatusInfo) JSONCard {
 		"🤖 **agent**: " + escapeMD(info.AgentName),
 		"🛡 **" + escapeMD(info.RuntimeAccess.Label) + "**: " + escapeMD(info.RuntimeAccess.Value),
 	}
+	if info.Model != "" {
+		lines = append(lines, "🧠 **model**: `"+escapeCode(info.Model)+"`")
+	}
 	if info.LarkCLIStatus != "" {
 		lines = append(lines, "🔐 **lark-cli**: "+escapeMD(info.LarkCLIStatus))
 	}
@@ -178,6 +182,7 @@ func HelpCard(agentName string) JSONCard {
 			"- `/new` `/reset` — 清空当前 chat 的会话",
 			"- `/new chat [name]` — 新建群+新会话，自动拉你进群",
 			"- `/resume [N]` — 列出并恢复历史会话（最多 N 条）",
+			"- `/model [模型名称|default]` — 查看、指定当前会话的模型或恢复默认设置",
 			"- `/cd <path>` — 切换工作目录（会重置 session）",
 			"- `/ws list|save <name>|use <name>|remove <name>` — 工作目录",
 			"- `/account` — 查看当前应用；`/account change` 换 appId/secret 并重连",

@@ -17,6 +17,7 @@ const catalogKeySeparator = "\x1f"
 type CatalogStatus string
 
 const (
+	CatalogPending  CatalogStatus = "pending"
 	CatalogActive   CatalogStatus = "active"
 	CatalogArchived CatalogStatus = "archived"
 )
@@ -35,6 +36,7 @@ type CatalogEntry struct {
 	UpdatedAt   int64         `json:"updatedAt"`
 	SessionID   string        `json:"sessionId,omitempty"`
 	ThreadID    string        `json:"threadId,omitempty"`
+	Model       string        `json:"model,omitempty"`
 	LastSummary string        `json:"lastSummary,omitempty"`
 }
 
@@ -43,6 +45,7 @@ type UpsertCatalogInput struct {
 	Now         time.Time
 	SessionID   string
 	ThreadID    string
+	FromHistory bool
 	LastSummary string
 }
 
@@ -114,13 +117,70 @@ func (c *Catalog) Load() error {
 }
 
 func (c *Catalog) ActiveFor(input CatalogIdentity) (CatalogEntry, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry, ok := c.data[SessionCatalogKey(input)]
-	if !ok || entry.Status != CatalogActive || !matchesIdentity(entry, input) || !isValidAgentEntry(entry) {
+	entry := c.CurrentFor(input)
+	if entry.Status != CatalogActive {
 		return CatalogEntry{}, false
 	}
 	return entry, true
+}
+
+// CurrentFor also returns a model chosen before the first turn has an ID.
+func (c *Catalog) CurrentFor(input CatalogIdentity) CatalogEntry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.currentLocked(input)
+}
+
+func (c *Catalog) currentLocked(input CatalogIdentity) CatalogEntry {
+	entry, ok := c.data[SessionCatalogKey(input)]
+	if !ok || !matchesIdentity(entry, input) {
+		return CatalogEntry{}
+	}
+	if entry.Status == CatalogActive && isValidAgentEntry(entry) {
+		return entry
+	}
+	if entry.Status == CatalogPending && entry.ThreadID == "" && entry.SessionID == "" {
+		return entry
+	}
+	return CatalogEntry{}
+}
+
+func (c *Catalog) SetModel(input CatalogIdentity, model string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.currentLocked(input)
+	if entry.Model == model {
+		return nil
+	}
+	key := SessionCatalogKey(input)
+	if entry.Status == CatalogPending && model == "" {
+		return c.replaceLocked(key, nil)
+	}
+	if entry.Status == "" {
+		entry = CatalogEntry{CatalogIdentity: input, Key: key, Status: CatalogPending}
+	}
+	entry.Model = model
+	entry.UpdatedAt = c.now().UnixMilli()
+	return c.replaceLocked(key, &entry)
+}
+
+// The caller holds c.mu so readers only see successfully saved changes.
+func (c *Catalog) replaceLocked(key string, entry *CatalogEntry) error {
+	previous, existed := c.data[key]
+	if entry == nil {
+		delete(c.data, key)
+	} else {
+		c.data[key] = *entry
+	}
+	c.persistLocked()
+	if c.lastErr != nil {
+		if existed {
+			c.data[key] = previous
+		} else {
+			delete(c.data, key)
+		}
+	}
+	return c.lastErr
 }
 
 func (c *Catalog) UpsertActive(input UpsertCatalogInput) (CatalogEntry, error) {
@@ -142,28 +202,39 @@ func (c *Catalog) UpsertActive(input UpsertCatalogInput) (CatalogEntry, error) {
 		ThreadID:        input.ThreadID,
 		LastSummary:     input.LastSummary,
 	}
-	c.data[entry.Key] = entry
-	c.persistLocked()
-	return entry, c.lastErr
+	previous := c.currentLocked(input.CatalogIdentity)
+	if (previous.Status == CatalogPending && !input.FromHistory) ||
+		(previous.SessionID == input.SessionID && previous.ThreadID == input.ThreadID) {
+		entry.Model = previous.Model
+	}
+	if err := c.replaceLocked(entry.Key, &entry); err != nil {
+		return CatalogEntry{}, err
+	}
+	return entry, nil
 }
 
-func (c *Catalog) ArchiveActive(input ArchiveCatalogInput) bool {
+func (c *Catalog) ArchiveActive(input ArchiveCatalogInput) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	key := SessionCatalogKey(input.CatalogIdentity)
 	entry, ok := c.data[key]
+	if entry.Status == CatalogPending {
+		return false, c.replaceLocked(key, nil)
+	}
 	if !ok || entry.Status != CatalogActive {
-		return false
+		return false, nil
 	}
 	now := input.Now
 	if now.IsZero() {
 		now = c.now()
 	}
 	entry.Status = CatalogArchived
+	entry.Model = ""
 	entry.UpdatedAt = now.UnixMilli()
-	c.data[key] = entry
-	c.persistLocked()
-	return true
+	if err := c.replaceLocked(key, &entry); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (c *Catalog) Entries() []CatalogEntry {
@@ -264,7 +335,7 @@ func normalizeCatalogEntry(entry CatalogEntry) (CatalogEntry, bool) {
 		(entry.AgentID != capability.IDClaude && entry.AgentID != capability.IDCodex) ||
 		entry.CWDRealpath == "" ||
 		entry.PolicyFingerprint == "" ||
-		(entry.Status != CatalogActive && entry.Status != CatalogArchived) ||
+		(entry.Status != CatalogActive && entry.Status != CatalogArchived && entry.Status != CatalogPending) ||
 		entry.UpdatedAt == 0 {
 		return CatalogEntry{}, false
 	}

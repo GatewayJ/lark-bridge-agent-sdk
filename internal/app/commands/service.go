@@ -343,6 +343,7 @@ type StatusView struct {
 	ProfileName         string                          `json:"profileName"`
 	CWD                 string                          `json:"cwd,omitempty"`
 	SessionID           string                          `json:"sessionId,omitempty"`
+	Model               string                          `json:"model,omitempty"`
 	EmptySessionText    string                          `json:"emptySessionText,omitempty"`
 	SessionStale        bool                            `json:"sessionStale,omitempty"`
 	AgentName           string                          `json:"agentName"`
@@ -580,6 +581,8 @@ func (s *Service) Handle(ctx context.Context, req Request) (Response, error) {
 	switch cmd {
 	case "/compact":
 		return s.handleCompact(ctx, req)
+	case "/model":
+		return s.handleModel(req)
 	case "/new", "/reset":
 		return s.handleNew(ctx, req)
 	case "/cd":
@@ -662,7 +665,11 @@ func (s *Service) handleNew(ctx context.Context, req Request) (Response, error) 
 	}
 
 	view.Interrupted = s.interrupt(ctx, req.ScopeID)
-	view.ArchivedCurrent = s.archiveCurrentSession(req)
+	archived, err := s.archiveCurrentSession(req)
+	if err != nil {
+		return message(req.Command, "保存新会话失败，已保留原会话和模型设置。"), nil
+	}
+	view.ArchivedCurrent = archived
 	if s.opts.Sessions != nil {
 		s.opts.Sessions.Clear(req.ScopeID)
 		view.SessionCleared = true
@@ -783,7 +790,10 @@ func (s *Service) handleCD(ctx context.Context, req Request) (Response, error) {
 		return workspacePersistenceFailure(req.Command, "cd", view, err), nil
 	}
 	view.Interrupted = s.interrupt(ctx, req.ScopeID)
-	s.archiveCurrentSession(req)
+	if _, err := s.archiveCurrentSession(req); err != nil {
+		view.Failure = err.Error()
+		return workspaceMessage(req.Command, "cd", "工作目录已切换，重置会话失败。请重新发送 `/new`。", view), nil
+	}
 	if s.opts.Sessions != nil {
 		s.opts.Sessions.Clear(req.ScopeID)
 		view.SessionCleared = true
@@ -882,7 +892,10 @@ func (s *Service) handleWSUse(ctx context.Context, req Request, name string) Res
 		return workspacePersistenceFailure(req.Command, "use", view, err)
 	}
 	view.Interrupted = s.interrupt(ctx, req.ScopeID)
-	s.archiveCurrentSession(req)
+	if _, err := s.archiveCurrentSession(req); err != nil {
+		view.Failure = err.Error()
+		return workspaceMessage(req.Command, "use", "工作目录已切换，重置会话失败。请重新发送 `/new`。", view)
+	}
 	if s.opts.Sessions != nil {
 		s.opts.Sessions.Clear(req.ScopeID)
 		view.SessionCleared = true
@@ -922,7 +935,7 @@ func (s *Service) handleResume(ctx context.Context, req Request) (Response, erro
 		}
 	}
 
-	identity, cwd, ok, userVisible, err := s.catalogIdentity(req)
+	identity, _, ok, userVisible, err := s.catalogIdentity(req)
 	if err != nil {
 		return Response{}, err
 	}
@@ -934,12 +947,13 @@ func (s *Service) handleResume(ctx context.Context, req Request) (Response, erro
 	}
 
 	if s.opts.Capability.AgentID == capability.IDCodex {
-		return s.listCodexResume(ctx, req, identity, cwd, limit)
+		return s.listCodexResume(ctx, req, identity, limit)
 	}
-	return s.listClaudeResume(ctx, req, identity, cwd, limit)
+	return s.listClaudeResume(ctx, req, identity, limit)
 }
 
-func (s *Service) listCodexResume(ctx context.Context, req Request, identity appsession.CatalogIdentity, cwd string, limit int) (Response, error) {
+func (s *Service) listCodexResume(ctx context.Context, req Request, identity appsession.CatalogIdentity, limit int) (Response, error) {
+	cwd := identity.CWDRealpath
 	var current appsession.CatalogEntry
 	hasCurrent := false
 	if s.opts.SessionCatalog != nil {
@@ -993,7 +1007,8 @@ func (s *Service) listCodexResume(ctx context.Context, req Request, identity app
 	}, nil
 }
 
-func (s *Service) listClaudeResume(ctx context.Context, req Request, identity appsession.CatalogIdentity, cwd string, limit int) (Response, error) {
+func (s *Service) listClaudeResume(ctx context.Context, req Request, identity appsession.CatalogIdentity, limit int) (Response, error) {
+	cwd := identity.CWDRealpath
 	var sessions []ClaudeSessionSummary
 	if s.opts.ClaudeHistory != nil {
 		list, err := s.opts.ClaudeHistory.ListClaudeSessions(ctx, cwd, limit)
@@ -1023,7 +1038,7 @@ func (s *Service) listClaudeResume(ctx context.Context, req Request, identity ap
 }
 
 func (s *Service) applyResume(ctx context.Context, req Request, token string) (Response, error) {
-	identity, cwd, ok, userVisible, err := s.catalogIdentity(req)
+	identity, _, ok, userVisible, err := s.catalogIdentity(req)
 	if err != nil {
 		return Response{}, err
 	}
@@ -1034,31 +1049,22 @@ func (s *Service) applyResume(ctx context.Context, req Request, token string) (R
 		return message("/resume", userVisible), nil
 	}
 
+	cwd := identity.CWDRealpath
 	if resolved, matched := s.opts.ResumeStore.Consume(token, identity); matched {
 		s.interrupt(ctx, req.ScopeID)
-		if identity.AgentID == capability.IDCodex {
-			if s.opts.SessionCatalog != nil {
-				_, err := s.opts.SessionCatalog.UpsertActive(appsession.UpsertCatalogInput{
-					CatalogIdentity: identity,
-					ThreadID:        resolved.threadID,
-				})
-				if err != nil {
-					return Response{}, err
-				}
+		if s.opts.SessionCatalog != nil {
+			_, err := s.opts.SessionCatalog.UpsertActive(appsession.UpsertCatalogInput{
+				CatalogIdentity: identity,
+				SessionID:       resolved.sessionID,
+				ThreadID:        resolved.threadID,
+				FromHistory:     true,
+			})
+			if err != nil {
+				return message(req.Command, "恢复历史会话失败，已保留原会话和模型设置。"), nil
 			}
-		} else {
-			if s.opts.SessionCatalog != nil {
-				_, err := s.opts.SessionCatalog.UpsertActive(appsession.UpsertCatalogInput{
-					CatalogIdentity: identity,
-					SessionID:       resolved.sessionID,
-				})
-				if err != nil {
-					return Response{}, err
-				}
-			}
-			if s.opts.Sessions != nil {
-				s.opts.Sessions.Set(req.ScopeID, resolved.sessionID, cwd)
-			}
+		}
+		if identity.AgentID == capability.IDClaude && s.opts.Sessions != nil {
+			s.opts.Sessions.Set(req.ScopeID, resolved.sessionID, cwd)
 		}
 		return Response{
 			Handled:  true,
@@ -1110,15 +1116,19 @@ func (s *Service) handleStatus(ctx context.Context, req Request) (Response, erro
 	sessionID := ""
 	emptySession := ""
 	sessionStale := false
-	if isCodex {
-		emptySession = "(未建立)"
+	var current appsession.CatalogEntry
+	if s.opts.SessionCatalog != nil {
 		if identity, _, ok, _, err := s.catalogIdentity(req); err != nil {
 			return Response{}, err
-		} else if ok && s.opts.SessionCatalog != nil {
-			if entry, active := s.opts.SessionCatalog.ActiveFor(identity); active {
-				sessionID = entry.ThreadID
-			}
+		} else if ok {
+			current = s.opts.SessionCatalog.CurrentFor(identity)
 		}
+	}
+	if isCodex {
+		emptySession = "(未建立)"
+		sessionID = current.ThreadID
+	} else if current.SessionID != "" {
+		sessionID = current.SessionID
 	} else if s.opts.Sessions != nil {
 		if sess, ok := s.opts.Sessions.GetRaw(req.ScopeID); ok {
 			sessionID = sess.SessionID
@@ -1131,6 +1141,7 @@ func (s *Service) handleStatus(ctx context.Context, req Request) (Response, erro
 		ProfileName:         s.opts.ProfileName,
 		CWD:                 cwd,
 		SessionID:           sessionID,
+		Model:               current.Model,
 		EmptySessionText:    emptySession,
 		SessionStale:        sessionStale,
 		AgentName:           s.opts.AgentName,
@@ -2211,14 +2222,14 @@ func codexFromStore(input *configstore.CodexConfig) *profile.CodexConfig {
 	}
 }
 
-func (s *Service) catalogIdentity(req Request) (appsession.CatalogIdentity, string, bool, string, error) {
+func (s *Service) catalogIdentity(req Request) (appsession.CatalogIdentity, runpolicy.Allow, bool, string, error) {
 	cwd := s.effectiveCWD(req)
 	if strings.TrimSpace(cwd) == "" {
-		return appsession.CatalogIdentity{}, "", false, "请先使用 /cd <path> 选择工作目录，再查看或恢复会话。", nil
+		return appsession.CatalogIdentity{}, runpolicy.Allow{}, false, "请先使用 /cd <path> 选择工作目录，再查看或恢复会话。", nil
 	}
 	resolved := workspace.ResolveWorkingDirectory(cwd)
 	if !resolved.OK {
-		return appsession.CatalogIdentity{}, "", false, resolved.UserVisible, nil
+		return appsession.CatalogIdentity{}, runpolicy.Allow{}, false, resolved.UserVisible, nil
 	}
 	policy, err := runpolicy.Evaluate(runpolicy.Input{
 		Scope: runpolicy.ScopeContext{
@@ -2236,17 +2247,17 @@ func (s *Service) catalogIdentity(req Request) (appsession.CatalogIdentity, stri
 		Now:           s.opts.Now(),
 	})
 	if err != nil {
-		return appsession.CatalogIdentity{}, "", false, "", err
+		return appsession.CatalogIdentity{}, runpolicy.Allow{}, false, "", err
 	}
 	if !policy.OK {
-		return appsession.CatalogIdentity{}, "", false, policy.RejectReason.UserVisible, nil
+		return appsession.CatalogIdentity{}, runpolicy.Allow{}, false, policy.RejectReason.UserVisible, nil
 	}
 	return appsession.CatalogIdentity{
 		ScopeID:           req.ScopeID,
 		AgentID:           s.opts.Capability.AgentID,
 		CWDRealpath:       policy.Allow.CWDRealpath,
 		PolicyFingerprint: policy.Allow.PolicyFingerprint,
-	}, policy.Allow.CWDRealpath, true, "", nil
+	}, policy.Allow, true, "", nil
 }
 
 func (s *Service) effectiveCWD(req Request) string {
@@ -2759,6 +2770,7 @@ func (s *Service) handleHelp(req Request) Response {
 func supportedHelpCommands() []HelpCommand {
 	return []HelpCommand{
 		{Command: "/compact", Description: "压缩当前 Codex 会话并保留会话 ID", Supported: true},
+		{Command: "/model [模型名称|default]", Description: "查看、指定当前会话的模型或恢复默认设置", Supported: true},
 		{Command: "/new", Description: "清空当前 scope 的会话", Supported: true},
 		{Command: "/new chat [name]", Description: "新建群和新会话并邀请当前发送者", Supported: true},
 		{Command: "/reset", Description: "清空当前 scope 的会话", Supported: true},
@@ -2783,13 +2795,13 @@ func supportedHelpCommands() []HelpCommand {
 	}
 }
 
-func (s *Service) archiveCurrentSession(req Request) bool {
+func (s *Service) archiveCurrentSession(req Request) (bool, error) {
 	if s.opts.SessionCatalog == nil {
-		return false
+		return false, nil
 	}
 	identity, _, ok, _, err := s.catalogIdentity(req)
 	if err != nil || !ok {
-		return false
+		return false, err
 	}
 	return s.opts.SessionCatalog.ArchiveActive(appsession.ArchiveCatalogInput{
 		CatalogIdentity: identity,
@@ -2924,11 +2936,12 @@ func statusMarkdown(status *StatusView) string {
 	if session == "" {
 		session = "(无)"
 	}
-	result := fmt.Sprintf("**profile** %s\n**cwd** %s\n**session** %s\n**agent** %s\n**%s** %s\n**lark-cli** %s\n**active scopes** %s\n**comment scopes** %s\n**owner API** %s",
+	result := fmt.Sprintf("**profile** %s\n**cwd** %s\n**session** %s\n**agent** %s\n**model** %s\n**%s** %s\n**lark-cli** %s\n**active scopes** %s\n**comment scopes** %s\n**owner API** %s",
 		status.ProfileName,
 		status.CWD,
 		session,
 		status.AgentName,
+		modelLabel(status.Model),
 		status.RuntimeAccess.Label,
 		status.RuntimeAccess.Value,
 		status.LarkCLIStatus,

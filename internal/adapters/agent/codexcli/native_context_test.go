@@ -1,6 +1,7 @@
 package codexcli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -26,6 +27,7 @@ func TestNativeCodexPromptContext(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var inputs []string
+	var lastModel string
 	compactRequests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -43,6 +45,7 @@ func TestNativeCodexPromptContext(t *testing.T) {
 		}
 		var request struct {
 			Input json.RawMessage `json:"input"`
+			Model string          `json:"model"`
 		}
 		if json.Unmarshal(body, &request) != nil {
 			http.Error(w, "invalid input", 400)
@@ -50,6 +53,7 @@ func TestNativeCodexPromptContext(t *testing.T) {
 		}
 		mu.Lock()
 		inputs = append(inputs, string(request.Input))
+		lastModel = request.Model
 		id := len(inputs)
 		mu.Unlock()
 		item := map[string]any{"id": fmt.Sprintf("msg_%d", id), "type": "message", "status": "completed", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "SUMMARY_KEEP", "annotations": []any{}}}}
@@ -105,7 +109,11 @@ func TestNativeCodexPromptContext(t *testing.T) {
 			adapter = newAdapter()
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		run, err := adapter.Run(ctx, agentport.AgentRunOptions{RunID: fmt.Sprint(i), CWD: root, ThreadID: thread, Prompt: fmt.Sprintf("USER_TURN_%d", i), Sandbox: "read-only"})
+		model := ""
+		if i < 5 || i >= 10 {
+			model = "gpt-5.1"
+		}
+		run, err := adapter.Run(ctx, agentport.AgentRunOptions{RunID: fmt.Sprint(i), CWD: root, ThreadID: thread, Prompt: fmt.Sprintf("USER_TURN_%d", i), Sandbox: "read-only", Model: model})
 		if err != nil {
 			cancel()
 			t.Fatal(err)
@@ -123,6 +131,9 @@ func TestNativeCodexPromptContext(t *testing.T) {
 				t.Fatalf("turn %d: %v", i, valueOrEmpty(event.Message))
 			}
 			if event.ThreadID != nil {
+				if thread != "" && thread != *event.ThreadID {
+					t.Fatalf("turn %d changed the thread ID", i)
+				}
 				thread = *event.ThreadID
 			}
 		}
@@ -130,9 +141,15 @@ func TestNativeCodexPromptContext(t *testing.T) {
 		if thread == "" {
 			t.Fatal("missing thread ID")
 		}
+		mu.Lock()
+		gotModel := lastModel
+		mu.Unlock()
+		if want := cmp.Or(model, "gpt-5.2"); gotModel != want {
+			t.Fatalf("turn %d used model %q, want %q", i, gotModel, want)
+		}
 		if i == 4 {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			compaction, err := adapter.Compact(ctx, agentport.AgentRunOptions{RunID: "compact", CWD: root, ThreadID: thread, Sandbox: "read-only"})
+			compaction, err := adapter.Compact(ctx, agentport.AgentRunOptions{RunID: "compact", CWD: root, ThreadID: thread, Sandbox: "read-only", Model: model})
 			if err != nil {
 				cancel()
 				t.Fatal(err)

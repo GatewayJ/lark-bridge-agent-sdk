@@ -13,7 +13,6 @@ import (
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/capability"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/permissions"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/profile"
-	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/runpolicy"
 	agentport "github.com/GatewayJ/lark-bridge-agent-sdk/internal/ports/agent"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/presentation/prompt"
 )
@@ -196,7 +195,7 @@ type RunInput struct {
 	WorkingDir  string
 	Access      AccessDecision
 	Attachments []Attachment
-	Model       string
+	Model       string // Overrides the conversation's /model setting for this run only.
 	StopGrace   time.Duration
 	Nowait      bool
 }
@@ -204,8 +203,6 @@ type RunInput struct {
 type Run struct {
 	metadata RunMetadata
 	exec     *runexecutor.RunExecution
-	client   *Client
-	policy   runpolicy.Allow
 }
 
 func (c *Client) Run(ctx context.Context, input RunInput) (*Run, error) {
@@ -269,11 +266,8 @@ func (c *Client) RunWithProfile(ctx context.Context, input RunInput, profileConf
 			PolicyFingerprint: result.Policy.PolicyFingerprint,
 			ExpiresAt:         result.Policy.ExpiresAt,
 		},
-		exec:   result.Execution,
-		client: c,
-		policy: result.Policy,
+		exec: result.Execution,
 	}
-	go run.recordSessionEvents()
 	return run, nil
 }
 
@@ -369,22 +363,6 @@ func (r *Run) Stop(ctx context.Context) error {
 
 func bridgeStringPtr(value string) *string {
 	return &value
-}
-
-func (r *Run) recordSessionEvents() {
-	if r == nil || r.exec == nil || r.client == nil {
-		return
-	}
-	for event := range r.exec.Subscribe(context.Background()) {
-		_ = runflow.RecordSessionEvent(runflow.RecordSessionEventInput{
-			ScopeID:        r.metadata.ScopeID,
-			Sessions:       r.client.sessions,
-			SessionCatalog: r.client.catalog,
-			Capability:     r.client.cap,
-			Policy:         r.policy,
-			Event:          event,
-		})
-	}
 }
 
 type RejectedError struct {

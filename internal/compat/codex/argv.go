@@ -19,6 +19,7 @@ type BuildExecArgsInput struct {
 	CWD                   string
 	Sandbox               SandboxMode
 	ThreadID              string
+	Model                 string
 	Images                []string
 	IgnoreUserConfig      bool
 	IgnoreRules           *bool
@@ -55,7 +56,10 @@ func BuildExecArgs(input BuildExecArgsInput) ([]string, error) {
 		input.CWD,
 	)
 
-	messageFlags := make([]string, 0, len(input.Images)*2+2)
+	messageFlags := make([]string, 0, len(input.Images)*2+4)
+	if input.Model != "" {
+		messageFlags = append(messageFlags, "--model", input.Model)
+	}
 	if input.OutputLastMessage != "" {
 		messageFlags = append(messageFlags, "--output-last-message", input.OutputLastMessage)
 	}

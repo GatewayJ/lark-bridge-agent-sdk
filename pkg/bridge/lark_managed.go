@@ -574,7 +574,7 @@ func (i *managedLarkIntake) handleMessage(ctx context.Context, event appintake.N
 		return nil
 	}
 	if response.Handled {
-		if i.queue != nil {
+		if i.queue != nil && response.Command != "/model" {
 			i.queue.Cancel(event.Scope.Key)
 		}
 		return i.sendCommandResponse(ctx, msg, event.Scope, response)

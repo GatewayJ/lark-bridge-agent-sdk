@@ -86,6 +86,7 @@ type CommandStatusView struct {
 	ProfileName         string                     `json:"profileName"`
 	CWD                 string                     `json:"cwd,omitempty"`
 	SessionID           string                     `json:"sessionId,omitempty"`
+	Model               string                     `json:"model,omitempty"`
 	EmptySessionText    string                     `json:"emptySessionText,omitempty"`
 	SessionStale        bool                       `json:"sessionStale,omitempty"`
 	AgentName           string                     `json:"agentName"`

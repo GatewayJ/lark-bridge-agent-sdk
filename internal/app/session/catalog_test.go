@@ -79,3 +79,33 @@ func TestCatalogLoadDamagedFileClearsAndContinues(t *testing.T) {
 		t.Fatalf("Entries = %#v, want cleared damaged catalog", entries)
 	}
 }
+
+func TestPendingModelPersistsOnlyForMatchingSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "catalog.json")
+	catalog := NewCatalog(path)
+	identity := CatalogIdentity{ScopeID: "chat:topic", AgentID: capability.IDCodex, CWDRealpath: "/repo", PolicyFingerprint: "fp"}
+	if err := catalog.SetModel(identity, "my-model"); err != nil {
+		t.Fatal(err)
+	}
+	loaded := NewCatalog(path)
+	if err := loaded.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.CurrentFor(identity); got.Model != "my-model" || got.Status != CatalogPending {
+		t.Fatalf("pending entry = %#v", got)
+	}
+	for _, other := range []CatalogIdentity{
+		{"chat:other", capability.IDCodex, "/repo", "fp"},
+		{"chat:topic", capability.IDClaude, "/repo", "fp"},
+		{"chat:topic", capability.IDCodex, "/elsewhere", "fp"},
+		{"chat:topic", capability.IDCodex, "/repo", "other"},
+	} {
+		if got := loaded.CurrentFor(other); got.Model != "" {
+			t.Fatalf("unexpected model for %#v: %s", other, got.Model)
+		}
+	}
+	entry, err := loaded.UpsertActive(UpsertCatalogInput{CatalogIdentity: identity, ThreadID: "history", FromHistory: true})
+	if err != nil || entry.Model != "" {
+		t.Fatalf("history entry = %#v, %v", entry, err)
+	}
+}

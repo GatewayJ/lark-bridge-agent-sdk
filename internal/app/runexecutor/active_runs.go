@@ -25,6 +25,17 @@ func (h *RunHandle) Interrupted() bool {
 	return h.interrupted
 }
 
+// An interrupt must finish any in-flight session write before a command can
+// replace the session. Later events from this run must leave it untouched.
+func (h *RunHandle) recordSession(event agentport.AgentEvent, record func(agentport.AgentEvent) error) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.interrupted {
+		return nil
+	}
+	return record(event)
+}
+
 type ActiveRuns struct {
 	mu           sync.Mutex
 	handles      map[string]*RunHandle

@@ -58,19 +58,25 @@ func TestCompactCommandPreservesSessionAndReportsResult(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, cap, cwd := commandTestConfig(t, profile.AgentCodex, permissions.AccessReadOnly)
+			// A profile reload can change defaults while the original client stays read-only.
+			cfg.Permissions = permissions.PermissionConfig{DefaultAccess: permissions.AccessFull, MaxAccess: permissions.AccessFull}
 			catalog := appsession.NewCatalog("")
 			identity := identityForTest(t, cfg, cap, "scope-1", cwd)
-			before, err := catalog.UpsertActive(appsession.UpsertCatalogInput{CatalogIdentity: identity, ThreadID: "thread-1"})
+			_, err := catalog.UpsertActive(appsession.UpsertCatalogInput{CatalogIdentity: identity, ThreadID: "thread-1"})
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err := catalog.SetModel(identity, "custom"); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := catalog.ActiveFor(identity)
 			agent := &commandCompactAgent{result: tc.event}
 			service := New(Options{ProfileConfig: cfg, Capability: cap, RuntimeControls: ownerControls(), SessionCatalog: catalog, Executor: runexecutor.New(runexecutor.Options{Agent: agent})})
 			response, err := service.Handle(context.Background(), commandRequest("/compact", "scope-1", cwd, ChatModeP2P))
 			if err != nil || !response.Handled || !strings.Contains(response.Markdown, tc.want) {
 				t.Fatalf("response = %#v, %v", response, err)
 			}
-			if agent.calls != 1 || agent.opts.ThreadID != "thread-1" || agent.opts.Prompt != "" || agent.opts.Sandbox != permissions.CodexSandboxReadOnly {
+			if agent.calls != 1 || agent.opts.ThreadID != "thread-1" || agent.opts.Model != "custom" || agent.opts.Prompt != "" || agent.opts.Sandbox != permissions.CodexSandboxReadOnly {
 				t.Fatalf("compact options = %#v", agent.opts)
 			}
 			after, ok := catalog.ActiveFor(identity)

@@ -23,7 +23,7 @@ func (s *Service) handleCompact(ctx context.Context, req Request) (Response, err
 	if s.opts.Capability.AgentID != capability.IDCodex {
 		return message(req.Command, "当前 Agent 尚未支持会话压缩；`/compact` 目前支持 Codex。"), nil
 	}
-	identity, cwd, ok, explanation, err := s.catalogIdentity(req)
+	identity, policy, ok, explanation, err := s.catalogIdentity(req)
 	if err != nil {
 		return Response{}, err
 	}
@@ -42,10 +42,12 @@ func (s *Service) handleCompact(ctx context.Context, req Request) (Response, err
 		return message(req.Command, "当前运行环境尚未提供会话压缩能力。"), nil
 	}
 	execution, err := executor.Compact(ctx, runexecutor.SubmitRunInput{
-		ScopeID: req.ScopeID, ThreadID: entry.ThreadID, Nowait: true,
+		ScopeID: req.ScopeID, ThreadID: entry.ThreadID, Model: entry.Model, Nowait: true,
 		Policy: runexecutor.RunPolicy{
-			CWDRealpath: cwd, AccessMode: s.opts.ProfileConfig.Permissions.DefaultAccess,
-			Sandbox: mustSandbox(s.opts.ProfileConfig.Permissions.DefaultAccess),
+			CWDRealpath: policy.CWDRealpath,
+			AccessMode:  policy.AccessMode,
+			Sandbox:     policy.Sandbox,
+			ExpiresAt:   policy.ExpiresAt,
 		},
 		Observability: runexecutor.Observability{
 			Profile: s.opts.ProfileName, Agent: string(s.opts.Capability.AgentID), Source: "command", Stage: "compact",

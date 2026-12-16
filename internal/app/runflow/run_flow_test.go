@@ -49,15 +49,7 @@ func TestStartRecordsAndResumesCodexThread(t *testing.T) {
 		t.Fatalf("Codex images = %#v, want only accepted image", got)
 	}
 	threadID := "thread-1"
-	if err := RecordSessionEvent(RecordSessionEventInput{
-		ScopeID:        "scope-1",
-		Sessions:       sessions,
-		SessionCatalog: catalog,
-		Capability:     cap,
-		Policy:         first.Policy,
-		Event:          agentport.AgentEvent{Type: agentport.EventSystem, ThreadID: &threadID},
-		Now:            time.UnixMilli(2000),
-	}); err != nil {
+	if err := executor.last.RecordSession(agentport.AgentEvent{Type: agentport.EventSystem, ThreadID: &threadID}); err != nil {
 		t.Fatalf("RecordSessionEvent returned error: %v", err)
 	}
 
@@ -115,13 +107,7 @@ func TestStartFallsBackToClaudeStoreAndClearsStaleCWD(t *testing.T) {
 
 	sessionID := "session-1"
 	cwd := result.CWDRealpath
-	if err := RecordSessionEvent(RecordSessionEventInput{
-		ScopeID:    "scope-1",
-		Sessions:   sessions,
-		Capability: cap,
-		Policy:     result.Policy,
-		Event:      agentport.AgentEvent{Type: agentport.EventSystem, SessionID: &sessionID, CWD: &cwd},
-	}); err != nil {
+	if err := executor.last.RecordSession(agentport.AgentEvent{Type: agentport.EventSystem, SessionID: &sessionID, CWD: &cwd}); err != nil {
 		t.Fatalf("RecordSessionEvent returned error: %v", err)
 	}
 	second, err := Start(context.Background(), StartInput{
@@ -140,6 +126,34 @@ func TestStartFallsBackToClaudeStoreAndClearsStaleCWD(t *testing.T) {
 	}
 	if !second.OK || second.ResumeFrom != "session-1" || executor.last.SessionID != "session-1" {
 		t.Fatalf("second result = %#v, submit = %#v; want claude session resume", second, executor.last)
+	}
+}
+
+func TestRunModelTakesPrecedenceForOneTurn(t *testing.T) {
+	executor := &fakeExecutor{}
+	cfg := profile.DefaultConfig(profile.AgentCodex)
+	cfg.Workspaces.Default = t.TempDir()
+	input := StartInput{
+		ScopeID: "scope-1", Scope: testScope(), Prompt: "hello", Access: access.Decision{OK: true},
+		Capability: capability.Codex(cfg.Permissions.MaxAccess, ""), ProfileConfig: cfg,
+		SessionCatalog: appsession.NewCatalog(""), Executor: executor,
+	}
+	first, err := Start(context.Background(), input)
+	if err != nil || !first.OK {
+		t.Fatalf("first run = %#v, %v", first, err)
+	}
+	identity := appsession.CatalogIdentity{
+		ScopeID: input.ScopeID, AgentID: input.Capability.AgentID,
+		CWDRealpath: first.CWDRealpath, PolicyFingerprint: first.Policy.PolicyFingerprint,
+	}
+	if err := input.SessionCatalog.SetModel(identity, "session-model"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ model, want string }{{"once", "once"}, {"", "session-model"}} {
+		input.Model = tc.model
+		if result, err := Start(context.Background(), input); err != nil || !result.OK || executor.last.Model != tc.want {
+			t.Fatalf("model = %q, want %q, err = %v", executor.last.Model, tc.want, err)
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package runflow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
@@ -124,18 +125,30 @@ func Start(ctx context.Context, input StartInput) (StartResult, error) {
 	}
 	policy := policyResult.Allow
 
-	sessionID, threadID, resumeFrom := resolveResume(input, policy)
+	session := resolveSession(input, policy)
+	sessionContext := RecordSessionEventInput{
+		ScopeID:        input.ScopeID,
+		Sessions:       input.Sessions,
+		SessionCatalog: input.SessionCatalog,
+		Capability:     input.Capability,
+		Policy:         policy,
+	}
 
 	execution, err := input.Executor.Submit(ctx, runexecutor.SubmitRunInput{
 		ScopeID:       input.ScopeID,
 		Policy:        toExecutorPolicy(policy),
-		SessionID:     sessionID,
-		ThreadID:      threadID,
-		Model:         input.Model,
+		SessionID:     session.SessionID,
+		ThreadID:      session.ThreadID,
+		Model:         cmp.Or(input.Model, session.Model),
 		Images:        codexImages(input.Capability, policy.Attachments),
 		StopGraceMs:   input.StopGraceMs,
 		Nowait:        input.Nowait,
 		Observability: toExecutorObservability(input),
+		RecordSession: func(event agentport.AgentEvent) error {
+			record := sessionContext
+			record.Event = event
+			return RecordSessionEvent(record)
+		},
 	})
 	if err != nil {
 		var rejected *runexecutor.RunRejected
@@ -157,7 +170,7 @@ func Start(ctx context.Context, input StartInput) (StartResult, error) {
 		Execution:   execution,
 		Policy:      policy,
 		CWDRealpath: workspaceResult.CWDRealpath,
-		ResumeFrom:  resumeFrom,
+		ResumeFrom:  cmp.Or(session.SessionID, session.ThreadID),
 		Workspace:   workspaceResult,
 	}, nil
 }
@@ -198,9 +211,6 @@ func RecordSessionEvent(input RecordSessionEventInput) error {
 		if input.Event.CWD != nil && *input.Event.CWD != "" {
 			cwdRealpath = *input.Event.CWD
 		}
-		if input.Sessions != nil {
-			input.Sessions.Set(input.ScopeID, *input.Event.SessionID, cwdRealpath)
-		}
 		if input.SessionCatalog != nil {
 			_, err := input.SessionCatalog.UpsertActive(appsession.UpsertCatalogInput{
 				CatalogIdentity: appsession.CatalogIdentity{
@@ -212,7 +222,12 @@ func RecordSessionEvent(input RecordSessionEventInput) error {
 				Now:       now,
 				SessionID: *input.Event.SessionID,
 			})
-			return err
+			if err != nil {
+				return err
+			}
+		}
+		if input.Sessions != nil {
+			input.Sessions.Set(input.ScopeID, *input.Event.SessionID, cwdRealpath)
 		}
 		return nil
 	}
@@ -232,30 +247,25 @@ func RecordSessionEvent(input RecordSessionEventInput) error {
 	return nil
 }
 
-func resolveResume(input StartInput, policy runpolicy.Allow) (sessionID string, threadID string, resumeFrom string) {
+func resolveSession(input StartInput, policy runpolicy.Allow) appsession.CatalogEntry {
+	var entry appsession.CatalogEntry
 	if input.SessionCatalog != nil {
-		entry, ok := input.SessionCatalog.ActiveFor(appsession.CatalogIdentity{
+		entry = input.SessionCatalog.CurrentFor(appsession.CatalogIdentity{
 			ScopeID:           input.ScopeID,
 			AgentID:           input.Capability.AgentID,
 			CWDRealpath:       policy.CWDRealpath,
 			PolicyFingerprint: policy.PolicyFingerprint,
 		})
-		if ok && entry.AgentID == capability.IDClaude {
-			return entry.SessionID, "", entry.SessionID
-		}
-		if ok && entry.AgentID == capability.IDCodex {
-			return "", entry.ThreadID, entry.ThreadID
-		}
 	}
-	if input.Capability.AgentID == capability.IDClaude && input.Sessions != nil {
-		if resume := input.Sessions.ResumeFor(input.ScopeID, policy.CWDRealpath); resume != "" {
-			return resume, "", resume
-		}
-		if stale, ok := input.Sessions.GetRaw(input.ScopeID); ok && stale.CWD != "" && stale.CWD != policy.CWDRealpath {
+	if input.Capability.AgentID == capability.IDClaude && entry.SessionID == "" && input.Sessions != nil {
+		legacy, _ := input.Sessions.GetRaw(input.ScopeID)
+		if legacy.CWD == policy.CWDRealpath {
+			entry.SessionID = legacy.SessionID
+		} else if legacy.CWD != "" {
 			input.Sessions.Clear(input.ScopeID)
 		}
 	}
-	return "", "", ""
+	return entry
 }
 
 func toExecutorPolicy(policy runpolicy.Allow) runexecutor.RunPolicy {

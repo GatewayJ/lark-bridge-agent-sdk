@@ -115,6 +115,16 @@ deny-by-default 处理。带环境变量、信号处理和 owner/allowed users �
 go test ./...
 ```
 
+## 指定当前会话的模型
+
+在飞书或 Lark 中发送 `/model` 查看当前设置，发送 `/model <模型名称>` 指定模型。
+例如，Codex 可以使用 `/model gpt-5.2`，Claude Code 可以使用 `/model sonnet`。
+发送 `/model default` 恢复 CLI 默认模型。`/status` 也会显示当前设置。
+
+可以在第一条消息之前指定模型。更改从下一轮开始生效，保留会话历史和排队中的消息。
+设置只影响当前会话，重启后仍然有效。`/new`、`/reset` 或恢复其他历史会话后，
+使用 CLI 默认模型。模型是否可用由 CLI 在运行时确认。
+
 ## 压缩 Codex 会话
 
 在需要压缩的机器人会话中发送 `/compact`。bridge 使用 Codex app-server
