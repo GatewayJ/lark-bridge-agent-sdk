@@ -138,22 +138,33 @@ home，并遵守现有进程数量限制。当前会话有任务运行时会提�
 
 ## 提示词与上下文
 
-Codex 通过 `developer_instructions` 接收 bridge 核心规则。adapter 使用
-`config/read` 获取并保留用户和项目的有效规则，不修改配置文件；连续恢复
-会话时，模型上下文保留一份核心规则。查询不受支持或启用 `IgnoreUserConfig`
-时，使用 stdin 前缀兼容方式。Claude 通过 `--append-system-prompt` 接收规则。
+Codex 通过 `developer_instructions` 接收 Bridge 规则。默认使用 `config/read`
+保留用户和项目的有效规则，启用 `IgnoreUserConfig` 时直接传入 Bridge 规则。
+配置查询失败时，Bridge 使用 stdin 传入规则。同一会话成功处理过相同规则后，
+后续请求提供规则文件路径。Claude 通过 `--append-system-prompt` 接收规则。
 
-完整卡片和 OAuth 说明保存在带有内容版本的本机文件中，需要时读取。引用、
-合并转发、卡片内容和文档评论上下文共享 16 KiB 的正文预算。超过预算的部分
-改用文件路径和短摘录，完整 JSON 保留。当前用户正文和附件接收限制保持不变。
+查询命令保留排队消息。停止任务、切换会话或重置工作区时，取消对应会话的排队消息。
+合并消息按 `user_input.messages` 的顺序保留正文、发送者和 `replyTo`。
+引用图片和当前附件共用数量与大小限制。引用读取失败时标记 `unavailable`，
+合并转发缺少内容时标记 `incomplete`。文档评论指定的回复不存在时跳过处理。
+
+引用、合并转发、卡片和文档评论共享 16 KiB 预算。超过预算时优先保留直接引用，
+其余长内容提供首尾摘录和完整 JSON 文件。相同会话成功处理过的长引用再次出现时，
+Bridge 根据消息 ID 和内容版本提供 `contentFile`。更改引用、使用 `/compact`
+或重启 Bridge 后会重新判断。当前消息正文保持完整。卡片和 OAuth 说明按需读取。
 
 在机器人 profile 中设置 `preferences.promptContextMaxBytes` 可以调整预算，
 范围为 4096–4194304 字节，修改后重启 bridge。SDK 客户端可以设置
 `PromptContextMaxBytes` 和 `ProfileStateDir`。文件保存在 profile 的
-`prompt-resources` 目录；独立客户端使用应用缓存目录。文件仅供当前用户读取，
+`prompt-resources` 目录。独立客户端使用应用缓存目录。文件仅供当前用户读取，
 会话仍可能引用时需要保留。文件保存失败时，adapter 继续传入完整内容。
 
-`prompt.prepared` 记录内容字节数和 Codex 规则传入方式；`run.usage` 记录
-CLI 报告的 token 使用量，不记录消息正文。旧会话中已有的提示词副本保留到
-历史压缩时，可以按需发送 `/compact`。读取协议会增加工具请求，总 token
-使用量取决于任务内容及缓存情况。
+`prompt.prepared` 记录字节数和规则传入方式。`run.usage` 记录 CLI 提供的
+输入、缓存输入、输出和推理 token 数。其他包含凭据的字段仍会隐藏。
+`run.intake` 记录消息等待与准备上下文的耗时。`run.started` 记录进程名额等待、
+准备和启动耗时。`run.first_output` 记录从提交到首次输出的耗时。
+`run.delivery` 记录从首条消息进入队列到回复流程结束的总耗时。
+最终答复最多等待进度消息结束请求 200 毫秒。
+
+已有会话中的重复内容可以通过 `/compact` 压缩。读取协议会增加工具请求，
+总 token 使用量取决于任务内容及缓存情况。

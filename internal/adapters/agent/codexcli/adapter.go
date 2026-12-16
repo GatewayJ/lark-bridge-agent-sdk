@@ -50,6 +50,7 @@ type Logger interface {
 }
 
 type Adapter struct {
+	history               promptcontext.History
 	binary                string
 	profileStateDir       string
 	promptContextMaxBytes int
@@ -61,9 +62,11 @@ type Adapter struct {
 	stopGrace             time.Duration
 	env                   map[string]string
 
-	mu          sync.RWMutex
-	botIdentity *agentport.AgentBotIdentity
-	logger      Logger
+	mu            sync.RWMutex
+	checkedBinary os.FileInfo
+	checkedAt     time.Time
+	botIdentity   *agentport.AgentBotIdentity
+	logger        Logger
 }
 
 func New(opts Options) *Adapter {
@@ -122,6 +125,23 @@ func (a *Adapter) CheckAvailability(ctx context.Context) (agentport.AgentAvailab
 }
 
 func (a *Adapter) PrepareRun(ctx context.Context, _ agentport.AgentRunOptions) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A version probe launches a separate CLI. Keep explicit availability
+	// checks live, and recheck replaced binaries and wrappers on the next run.
+	path, err := exec.LookPath(a.binary)
+	var current os.FileInfo
+	if err == nil {
+		current, _ = os.Stat(path)
+	}
+	a.mu.RLock()
+	prev, checkedAt := a.checkedBinary, a.checkedAt
+	a.mu.RUnlock()
+	if current != nil && prev != nil && time.Since(checkedAt) < 5*time.Minute && os.SameFile(prev, current) &&
+		prev.ModTime() == current.ModTime() && prev.Size() == current.Size() && prev.Mode() == current.Mode() {
+		return nil
+	}
 	availability, err := a.CheckAvailability(ctx)
 	if err != nil {
 		return err
@@ -129,6 +149,9 @@ func (a *Adapter) PrepareRun(ctx context.Context, _ agentport.AgentRunOptions) e
 	if !availability.OK {
 		return fmt.Errorf("codex binary check failed: %s", availability.Error)
 	}
+	a.mu.Lock()
+	a.checkedBinary, a.checkedAt = current, time.Now()
+	a.mu.Unlock()
 	return nil
 }
 
@@ -196,16 +219,23 @@ func (a *Adapter) Run(ctx context.Context, opts agentport.AgentRunOptions) (agen
 		return nil, err
 	}
 	env := mergeEnv(os.Environ(), envOverrides)
-	prepared, prepareErr := promptcontext.Prepare(promptcontext.Options{ProfileStateDir: a.profileStateDir, CWD: opts.CWD, Prompt: opts.Prompt, Identity: a.promptIdentity(), MaxContextBytes: a.promptContextMaxBytes})
+	prepared, prepareErr := promptcontext.Prepare(promptcontext.Options{
+		ProfileStateDir: a.profileStateDir, CWD: opts.CWD, Prompt: opts.Prompt,
+		Identity: a.promptIdentity(), MaxContextBytes: a.promptContextMaxBytes,
+		History: &a.history, SessionID: opts.ThreadID,
+	})
 	if prepareErr != nil {
 		prepared = promptcontext.Result{Prompt: opts.Prompt, Instructions: promptport.BuildBridgeSystemPrompt(a.promptIdentity()), OriginalBytes: len(opts.Prompt)}
 	}
 	var instructions *string
-	inputText := prepared.Instructions + "\n\n## user_message\n\n" + prepared.Prompt
-	if existing, err := a.developerInstructions(ctx, opts.CWD, env); err == nil {
+	inputText := prepared.Prompt
+	if a.ignoreUserConfig {
+		instructions = &prepared.Instructions
+	} else if existing, err := a.developerInstructions(ctx, opts.CWD, env); err == nil {
 		merged := mergeInstructions(existing, prepared.Instructions)
 		instructions = &merged
-		inputText = prepared.Prompt
+	} else {
+		inputText = prepared.FallbackInstructions(opts.ThreadID) + "\n\n## user_message\n\n" + prepared.Prompt
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -252,6 +282,7 @@ func (a *Adapter) Run(ctx context.Context, opts agentport.AgentRunOptions) (agen
 		stopGrace = time.Duration(opts.StopGraceMs) * time.Millisecond
 	}
 	run := &processRun{
+		pending:    prepared.Pending,
 		runID:      opts.RunID,
 		cmd:        cmd,
 		events:     make(chan agentport.AgentEvent, 32),
@@ -348,6 +379,7 @@ func (a *Adapter) shouldInheritCodexHome() bool {
 }
 
 type processRun struct {
+	pending    promptcontext.PendingContext
 	runID      string
 	cmd        *exec.Cmd
 	events     chan agentport.AgentEvent
@@ -520,6 +552,9 @@ func (r *processRun) stream(stdout io.Reader) {
 				finalText = &text
 			}
 		}
+	}
+	if success && terminal.ThreadID != nil {
+		r.pending.Remember(*terminal.ThreadID)
 	}
 	r.emit(output.Finish(finalText, success))
 	if terminal != nil {

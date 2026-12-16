@@ -62,6 +62,7 @@ func (a *Adapter) Compact(ctx context.Context, opts agentport.AgentRunOptions) (
 	if err := cmd.Start(); err != nil {
 		return newFailedRun(opts.RunID, fmt.Sprintf("failed to start Codex compaction: %s", err)), nil
 	}
+	a.history.Forget(opts.CWD, opts.ThreadID)
 	run := &processRun{
 		runID: opts.RunID, cmd: cmd,
 		events: make(chan agentport.AgentEvent, 1), done: make(chan struct{}),

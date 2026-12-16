@@ -21,9 +21,13 @@ type Options struct {
 	Prompt          string
 	Identity        *prompt.AgentBotIdentity
 	MaxContextBytes int
+	SessionID       string
+	History         *History
 }
 
 type Result struct {
+	root              string
+	Pending           PendingContext
 	Prompt            string
 	Instructions      string
 	OriginalBytes     int
@@ -47,6 +51,8 @@ func Prepare(opts Options) (Result, error) {
 		}
 		paths[name] = path
 	}
+	result.root = root
+	result.Pending = PendingContext{history: opts.History, cwd: opts.CWD}
 	result.Instructions = prompt.RuntimeSystemPrompt(opts.Identity, paths["cards.txt"], paths["oauth.txt"])
 	if !strings.HasPrefix(opts.Prompt, "<bridge_context>\n") {
 		return result, nil
@@ -60,48 +66,93 @@ func Prepare(opts Options) (Result, error) {
 		budget = 4096
 	}
 	tags := []string{"quoted_messages", "forwarded_messages", "interactive_cards", "comment_context"}
-	count := 0
-	for _, tag := range tags {
-		if _, _, _, ok := section(result.Prompt, tag); ok {
-			count++
-		}
+	type part struct {
+		tag, body string
 	}
-	if count == 0 {
-		return result, nil
-	}
-	allowance := budget / count
+	var parts []part
+	var reusedBytes int
 	for _, tag := range tags {
-		start, end, body, ok := section(result.Prompt, tag)
+		_, _, body, ok := section(result.Prompt, tag)
 		if !ok {
 			continue
 		}
 		if !json.Valid([]byte(body)) {
 			return Result{}, fmt.Errorf("invalid %s JSON", tag)
 		}
-		if len(body) > allowance {
-			path, err := saveContent(root, "context.json", []byte(body))
-			if err != nil {
-				return Result{}, err
-			}
-			preview := utf8Prefix(body, 512)
-			var ref []byte
-			for {
-				ref, err = json.Marshal(map[string]any{"contentFile": path, "bytes": len(body), "preview": preview})
-				if err != nil {
-					return Result{}, err
-				}
-				if len(ref) <= allowance || preview == "" {
-					break
-				}
-				preview = utf8Prefix(preview, len(preview)/2)
-			}
-			result.ExternalizedBytes += len(body)
-			body = string(ref)
-			result.Prompt = result.Prompt[:start] + body + result.Prompt[end:]
+		if tag == "quoted_messages" {
+			body, result.Pending.hashes, reusedBytes = prepareQuotes(opts, root, body)
 		}
+		parts = append(parts, part{tag, body})
 		result.ContextBytes += len(body)
 	}
+	// Spend the budget across all sections. Preserve a direct quote when
+	// there is room for it alongside references to the other sections.
+	for result.ContextBytes > budget {
+		reserved := 0
+		for _, p := range parts {
+			if p.tag != "quoted_messages" {
+				reserved += min(1024, len(p.body))
+			}
+		}
+		largest := -1
+		for j, p := range parts {
+			if len(p.body) <= 1024 {
+				continue
+			}
+			if p.tag == "quoted_messages" && len(p.body) <= budget-reserved {
+				continue
+			}
+			if largest < 0 || len(parts[largest].body) < len(p.body) {
+				largest = j
+			}
+		}
+		if largest < 0 {
+			return Result{}, fmt.Errorf("prompt references exceed context budget")
+		}
+		p := &parts[largest]
+		full := p.body
+		if p.tag == "quoted_messages" {
+			// Keep the complete array in a single file, without nested references.
+			_, _, full, _ = section(result.Prompt, p.tag)
+			result.Pending.hashes = nil
+			reusedBytes = 0
+		}
+		ref, err := contextReference(root, full, 1024)
+		if err != nil {
+			return Result{}, err
+		}
+		result.ExternalizedBytes += len(full)
+		result.ContextBytes -= len(p.body) - len(ref)
+		p.body = ref
+	}
+	result.ExternalizedBytes += reusedBytes
+	for _, p := range parts {
+		// Use the current offsets even for clients that reorder the sections.
+		start, end, original, _ := section(result.Prompt, p.tag)
+		if original != p.body {
+			result.Prompt = result.Prompt[:start] + p.body + result.Prompt[end:]
+		}
+	}
 	return result, nil
+}
+
+func contextReference(root, body string, allowance int) (string, error) {
+	path, err := saveContent(root, "context.json", []byte(body))
+	if err != nil {
+		return "", err
+	}
+	for size := 256; size > 0; size /= 2 {
+		start := len(body) - size
+		for start < len(body) && !utf8.RuneStart(body[start]) {
+			start++
+		}
+		preview := utf8Prefix(body, size) + " … " + body[start:]
+		ref, _ := json.Marshal(map[string]any{"contentFile": path, "bytes": len(body), "preview": preview})
+		if len(ref) <= allowance {
+			return string(ref), nil
+		}
+	}
+	return "", fmt.Errorf("context reference path exceeds budget")
 }
 
 func resourceRoot(opts Options) (string, error) {

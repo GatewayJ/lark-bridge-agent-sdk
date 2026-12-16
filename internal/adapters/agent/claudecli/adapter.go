@@ -38,6 +38,7 @@ type Options struct {
 }
 
 type Adapter struct {
+	history               promptcontext.History
 	binary                string
 	profileStateDir       string
 	promptContextMaxBytes int
@@ -133,7 +134,11 @@ func (a *Adapter) Run(ctx context.Context, opts agentport.AgentRunOptions) (agen
 		return nil, errors.New("cwd is required for ClaudeAdapter.run")
 	}
 
-	prepared, err := promptcontext.Prepare(promptcontext.Options{ProfileStateDir: a.profileStateDir, CWD: opts.CWD, Prompt: opts.Prompt, Identity: a.promptIdentity(), MaxContextBytes: a.promptContextMaxBytes})
+	prepared, err := promptcontext.Prepare(promptcontext.Options{
+		ProfileStateDir: a.profileStateDir, CWD: opts.CWD, Prompt: opts.Prompt,
+		Identity: a.promptIdentity(), MaxContextBytes: a.promptContextMaxBytes,
+		History: &a.history, SessionID: opts.SessionID,
+	})
 	if err != nil {
 		prepared = promptcontext.Result{Prompt: opts.Prompt, Instructions: promptport.BuildBridgeSystemPrompt(a.promptIdentity())}
 	}
@@ -170,6 +175,7 @@ func (a *Adapter) Run(ctx context.Context, opts agentport.AgentRunOptions) (agen
 		stopGrace = time.Duration(opts.StopGraceMs) * time.Millisecond
 	}
 	run := &processRun{
+		pending:    prepared.Pending,
 		runID:      opts.RunID,
 		cmd:        cmd,
 		events:     make(chan agentport.AgentEvent, 32),
@@ -241,6 +247,7 @@ func (a *Adapter) envSnapshot() map[string]string {
 }
 
 type processRun struct {
+	pending    promptcontext.PendingContext
 	runID      string
 	cmd        *exec.Cmd
 	events     chan agentport.AgentEvent
@@ -380,6 +387,9 @@ func (r *processRun) stream(stdout io.Reader) {
 		terminal = &failure
 	}
 	success := terminal.Type == agentport.EventDone && (terminal.TerminationReason == "" || terminal.TerminationReason == agentport.TerminationNormal)
+	if success && terminal.SessionID != nil {
+		r.pending.Remember(*terminal.SessionID)
+	}
 	r.emit(output.Finish(nil, success))
 	r.emit([]agentport.AgentEvent{*terminal})
 }

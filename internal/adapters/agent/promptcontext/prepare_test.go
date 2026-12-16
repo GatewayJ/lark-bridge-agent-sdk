@@ -103,3 +103,79 @@ func TestPrepareFailsWithoutReturningUnreadableReferences(t *testing.T) {
 		t.Fatal("unwritable resources lost inline instructions")
 	}
 }
+
+func TestPrepareSharesBudgetAndKeepsCorrections(t *testing.T) {
+	quote := strings.Repeat("a", 11000) + "更正内容"
+	input := func(card string) string {
+		return prompt.BuildAgentPrompt(prompt.BuildAgentPromptInput{
+			QuotedMessages:   []prompt.BridgePromptQuotedMessage{{MessageID: "q", Content: quote}},
+			InteractiveCards: []prompt.BridgePromptInteractiveCard{{Content: card}},
+			UserInput:        "正文",
+		})
+	}
+	short := input("small card")
+	opts := Options{ProfileStateDir: t.TempDir(), Prompt: short}
+	got, err := Prepare(opts)
+	if err != nil || got.Prompt != short || got.ExternalizedBytes != 0 {
+		t.Fatalf("small combined payload was externalized: %v, %d", err, got.ExternalizedBytes)
+	}
+	opts.Prompt = input(strings.Repeat("图", 2400) + "重要更正")
+	got, err = Prepare(opts)
+	if err != nil || !strings.Contains(got.Prompt, quote) || !strings.Contains(got.Prompt, "重要更正") || got.ExternalizedBytes == 0 || got.ContextBytes > DefaultMaxContextBytes {
+		t.Fatalf("quote or final correction missing: %v, %d", err, got.ContextBytes)
+	}
+}
+
+func TestQuotesReuseOnlySuccessfulVersionsInTheSameSession(t *testing.T) {
+	original := strings.Repeat("原文", 600)
+	input := func(id, content string) string {
+		return prompt.BuildAgentPrompt(prompt.BuildAgentPromptInput{
+			QuotedMessages: []prompt.BridgePromptQuotedMessage{{MessageID: id, Content: content}, {MessageID: "small", Content: "保留短引用"}},
+			UserInput:      "当前问题",
+		})
+	}
+	opts := Options{CWD: "first", ProfileStateDir: t.TempDir(), History: &History{}, Prompt: input("q", original)}
+	prepare := func(wantInline bool) Result {
+		t.Helper()
+		got, err := Prepare(opts)
+		if err != nil || (got.Prompt == opts.Prompt) != wantInline || !strings.Contains(got.Prompt, "保留短引用") || !strings.Contains(got.Prompt, "当前问题") {
+			t.Fatalf("inline=%v %v, bytes=%d, externalized=%d", wantInline, err, len(got.Prompt), got.ExternalizedBytes)
+		}
+		return got
+	}
+	first := prepare(true)
+	opts.SessionID = "thread"
+	prepare(true)
+	first.Pending.Remember(opts.SessionID)
+	resumed := prepare(false)
+	_, _, body, _ := section(resumed.Prompt, "quoted_messages")
+	var refs []map[string]string
+	if err := json.Unmarshal([]byte(body), &refs); err != nil || len(refs) != 2 || refs[0]["messageId"] != "q" {
+		t.Fatal("missing quote identity")
+	}
+	path := refs[0]["contentFile"]
+	raw, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(raw), original) {
+		t.Fatal("full quote unavailable")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	prepare(false)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("removed file not restored")
+	}
+	opts.Prompt = input("q", original+" edited")
+	prepare(true)
+	opts.Prompt = input("other", original)
+	prepare(true)
+	opts.Prompt = input("q", original)
+	opts.CWD = "second"
+	prepare(true)
+	opts.CWD = "first"
+	opts.SessionID = "another"
+	prepare(true)
+	opts.SessionID = "thread"
+	opts.History.Forget(opts.CWD, opts.SessionID)
+	prepare(true)
+}
