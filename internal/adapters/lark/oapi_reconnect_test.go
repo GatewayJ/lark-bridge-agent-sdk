@@ -20,6 +20,7 @@ import (
 
 func TestOAPITransportManualReconnectPreservesAutomaticRecovery(t *testing.T) {
 	var sequence atomic.Int32
+	var identityRequests atomic.Int32
 	sockets := make(chan *websocket.Conn, 8)
 	upgrader := websocket.Upgrader{}
 	var server *httptest.Server
@@ -36,8 +37,12 @@ func TestOAPITransportManualReconnectPreservesAutomaticRecovery(t *testing.T) {
 		case "/open-apis/auth/v3/tenant_access_token/internal":
 			_, _ = w.Write([]byte(`{"code":0,"tenant_access_token":"test_token","expire":7200}`))
 		case "/open-apis/bot/v3/info":
+			identityRequests.Add(1)
 			_, _ = w.Write([]byte(`{"code":0,"bot":{"open_id":"ou_bot","app_name":"Test Bot"}}`))
 		case "/ws":
+			if identityRequests.Load() == 0 {
+				t.Error("websocket opened before bot identity was loaded")
+			}
 			conn, err := upgrader.Upgrade(w, r, nil)
 			if err != nil {
 				t.Errorf("upgrade websocket: %v", err)
@@ -120,6 +125,9 @@ func TestOAPITransportManualReconnectPreservesAutomaticRecovery(t *testing.T) {
 	// must reconnect and deliver a third message without another Connect call.
 	_ = (<-sockets).Close()
 	awaitMessage("om_3")
+	if got := identityRequests.Load(); got != 2 {
+		t.Fatalf("identity requests = %d, want one per channel", got)
+	}
 }
 
 func TestOAPITransportIgnoresCallbacksFromReplacedChannel(t *testing.T) {

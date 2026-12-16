@@ -167,8 +167,7 @@ func NewOAPITransport(options OAPITransportOptions) (*OAPITransport, error) {
 		}
 		channel = larkchannel.NewChannel(client, wsClient, oapiChannelOptions(channelConfig)...)
 		if !options.DisableWebSocket && options.WSClient == nil {
-			// SDK Close disables automatic reconnect permanently. Each later
-			// connection needs a fresh client and event dispatcher.
+			// Keep callbacks from an earlier connection on their own dispatcher.
 			newChannel = func() (oapiChannel, *larkws.Client) {
 				socket := newOAPIWSClient(options)
 				return larkchannel.NewChannel(client, socket, oapiChannelOptions(channelConfig)...), socket
@@ -358,6 +357,15 @@ func (t *OAPITransport) Connect(ctx context.Context, handler TransportHandler) e
 	t.mu.Unlock()
 
 	go func() {
+		if wsClient != nil {
+			// The SDK starts its receive loop concurrently with the ready
+			// callback. Both use the channel's identity cache.
+			channel.GetBotIdentity(startCtx)
+			if err := startCtx.Err(); err != nil {
+				done <- err
+				return
+			}
+		}
 		err := channel.Start(startCtx)
 		done <- err
 	}()

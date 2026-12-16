@@ -4,7 +4,7 @@ go 1.23.0
 
 require (
 	github.com/gorilla/websocket v1.5.0
-	github.com/larksuite/oapi-sdk-go/v3 v3.9.7
+	github.com/larksuite/oapi-sdk-go/v3 v3.14.0
 	golang.org/x/crypto v0.36.0
 	golang.org/x/term v0.31.0
 )
