@@ -288,9 +288,9 @@ func TestManagedLarkIntakeUsesFetchedOwnerForAccess(t *testing.T) {
 		t.Fatalf("HandleLarkEvent returned error: %v", err)
 	}
 
-	messages := transport.SentMessageSnapshot()
-	if len(messages) != 1 || !strings.Contains(messages[0].Content.Markdown, "/status") {
-		t.Fatalf("sent messages = %#v", messages)
+	cards := transport.SentCardSnapshot()
+	if len(cards) != 1 || !strings.Contains(mustMarshalCardKit(t, cards[0].Card), "config.form") {
+		t.Fatalf("owner panel: %+v", cards)
 	}
 }
 

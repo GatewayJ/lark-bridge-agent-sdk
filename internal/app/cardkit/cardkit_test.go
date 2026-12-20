@@ -315,7 +315,7 @@ func TestConfigCardKit2BuildersMatchTypeScriptShapeAndAccessText(t *testing.T) {
 		"控制谁能通过私聊和群聊使用 bot",
 		"- **工程群**（...abcdef）",
 		"- **(未知群)**（...999999）",
-		"`/invite all group`",
+		"消息与运行设置",
 	} {
 		if !strings.Contains(payload, want) {
 			t.Fatalf("config form missing %q in %s", want, payload)

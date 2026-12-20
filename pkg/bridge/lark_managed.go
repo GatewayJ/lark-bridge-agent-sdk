@@ -505,6 +505,13 @@ func (i *managedLarkIntake) handleComment(ctx context.Context, event appintake.N
 	if event.Comment == nil {
 		return ErrMissingLarkEventPayload
 	}
+	if i.client != nil && i.client.sessions != nil {
+		runtime, err := i.loadRuntimeConfig()
+		if err != nil {
+			return err
+		}
+		i.client.sessions.SetDefaultIdleTimeout(runtime.idleTimeout)
+	}
 	_, err := i.comments.Handle(ctx, fromInternalLarkCommentInput(*event.Comment))
 	if err != nil {
 		i.recordInfo(ctx, "comment.reply_failed", map[string]any{"phase": "managed_comment", "eventId": event.Comment.EventID})
@@ -626,7 +633,7 @@ func managedCommandNeedsKnownChats(content string) bool {
 	command := strings.TrimPrefix(strings.ToLower(tokens[0]), "/")
 	switch command {
 	case "config":
-		return true
+		return len(tokens) > 1 && tokens[1] == "form"
 	case "invite":
 		hasAll := false
 		hasGroup := false
@@ -738,6 +745,9 @@ func (i *managedLarkIntake) dispatchDetachedCardCommand(ctx context.Context, inp
 }
 
 func (i *managedLarkIntake) dispatchCardActionNow(ctx context.Context, input CardActionDispatchInput, submittedAt time.Time, runtimeConfig managedRuntimeConfig) (CardActionDispatchResult, error) {
+	if command, args := managedCardActionCommand(input); command == "panel" && (args == "access" || args == "allGroups") && input.ChatType == LarkChatTypeP2P {
+		i.refreshRuntimeKnownChatsIfEmpty(ctx)
+	}
 	commandOptions := i.currentCommandOptions()
 	commandOptions.GlobalIdleTimeout = runtimeConfig.idleTimeout
 	result, err := i.client.HandleCardAction(ctx, input, CardActionOptions{
@@ -781,11 +791,9 @@ func (i *managedLarkIntake) shouldDetachCardCommand(input CardActionDispatchInpu
 	if isManagedSignedCardAction(input.ActionValue) {
 		return false
 	}
-	command, args := managedCardActionCommand(input)
-	if command == "config" && (strings.HasPrefix(args, "submit") || strings.HasPrefix(args, "cancel")) {
-		return true
-	}
-	if command == "account" && (strings.HasPrefix(args, "submit") || strings.HasPrefix(args, "cancel")) {
+	command, _ := managedCardActionCommand(input)
+	switch command {
+	case "doctor", "compact", "resume", "reconnect", "invite", "remove", "panel", "config", "account":
 		return true
 	}
 	return false
@@ -1413,6 +1421,9 @@ func (i *managedLarkIntake) sendCommandResponse(ctx context.Context, msg appinta
 	}
 	var err error
 	if card := i.commandResponseCard(ctx, response); card != nil {
+		if msg.RawContentType == "card_action" && (response.Panel == nil || response.Panel.Page != "home") {
+			card = appcardkit.WithPanelBack(card)
+		}
 		err = i.sendCommandCardResponse(ctx, msg, scope, card)
 	} else if !response.NoReply && strings.TrimSpace(response.Markdown) != "" {
 		err = i.sendMarkdown(ctx, msg.ChatID, response.Markdown, managedReplyOptions(msg, scope))
@@ -1624,6 +1635,13 @@ func (i *managedLarkIntake) sendCommandCardResponse(ctx context.Context, msg app
 }
 
 func (i *managedLarkIntake) commandResponseCard(ctx context.Context, response CommandResponse) map[string]any {
+	if response.Panel != nil {
+		var known []appcardkit.KnownChat
+		if response.Panel.Page == "access" && !response.Panel.Group {
+			known = managedKnownChats(i.currentCommandOptions().KnownChats)
+		}
+		return appcardkit.PanelCard(*response.Panel, known, response.Markdown)
+	}
 	switch response.Kind {
 	case CommandResponseModel:
 		if view := response.Model; view != nil {

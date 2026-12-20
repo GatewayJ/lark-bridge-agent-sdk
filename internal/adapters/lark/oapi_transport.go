@@ -104,6 +104,7 @@ type OAPITransportOptions struct {
 }
 
 type OAPITransport struct {
+	chatTypes   chatTypes
 	lifecycleMu sync.Mutex
 	mu          sync.Mutex
 
@@ -1429,6 +1430,9 @@ func (t *OAPITransport) mapMessage(msg *channeltypes.NormalizedMessage) *appinta
 	}
 	threadID, rootID, parentID := messageReplyIDsFromRawEvent(msg.RawEvent)
 	chatType := mapChatType(msg.ChatType)
+	if msg.ChatType != "" {
+		t.chatTypes.remember(msg.ChatID, chatType)
+	}
 	mode := appintake.ChatModeGroup
 	if chatType == appintake.ChatTypeP2P {
 		mode = appintake.ChatModeP2P
@@ -1569,10 +1573,9 @@ func (t *OAPITransport) mapCardAction(ctx context.Context, event *channeltypes.C
 		return nil
 	}
 	chatID := event.ChatID
-	chatType := appintake.ChatTypeGroup
+	chatType := t.cardChatType(ctx, chatID)
 	mode := appintake.ChatModeGroup
-	if cardActionLooksP2P(chatID) {
-		chatType = appintake.ChatTypeP2P
+	if chatType == appintake.ChatTypeP2P {
 		mode = appintake.ChatModeP2P
 	}
 	if chatID == "" && event.Operator.OpenID != "" {

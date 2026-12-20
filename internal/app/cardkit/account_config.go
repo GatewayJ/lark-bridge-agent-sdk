@@ -170,11 +170,11 @@ func ConfigFormCard(opts ConfigFormOptions) JSONCard {
 	accessElements := []any{
 		markdown("_控制谁能通过私聊和群聊使用 bot。**留空 = 不响应聊天消息**。云文档评论按文档权限生效。_"),
 		hr(),
-		markdown(fmt.Sprintf("**允许私聊的用户**（共 %d 人）\n%s\n\n_加 / 删：_ `/invite user @某人`  `/remove user @某人`", len(opts.AllowedUsers), atMentionLine(opts.AllowedUsers))),
+		markdown(fmt.Sprintf("**允许私聊的用户**（共 %d 人）\n%s", len(opts.AllowedUsers), atMentionLine(opts.AllowedUsers))),
 		hr(),
-		markdown(fmt.Sprintf("**允许响应的群**（共 %d 个）\n%s\n\n_一键加全部 bot 所在的群：_ `/invite all group`\n_加 / 删（在目标群里发）：_ `/invite group`  `/remove group`", len(opts.AllowedChats), chatList(opts.AllowedChats, opts.KnownChats))),
+		markdown(fmt.Sprintf("**允许响应的群**（共 %d 个）\n%s", len(opts.AllowedChats), chatList(opts.AllowedChats, opts.KnownChats))),
 		hr(),
-		markdown(fmt.Sprintf("**管理员**（共 %d 人）\n%s\n\n_可以跑敏感命令：`/account` `/config` `/exit` `/reconnect` `/doctor` `/cd` `/ws` `/invite` `/remove`。管理员也自动获得私聊权限，并可在未白名单群里管理访问控制。_\n\n_加 / 删：_ `/invite admin @某人`  `/remove admin @某人`", len(opts.Admins), atMentionLine(opts.Admins))),
+		markdown(fmt.Sprintf("**管理员**（共 %d 人）\n%s", len(opts.Admins), atMentionLine(opts.Admins))),
 	}
 
 	messageReply := opts.MessageReply
@@ -183,35 +183,35 @@ func ConfigFormCard(opts ConfigFormOptions) JSONCard {
 	}
 
 	return card2("偏好设置", []any{
-		markdown("⚙️ **偏好设置**\n\n调整 bot 的行为偏好。改完点提交后写入当前 profile 配置；消息和访问控制设置立即生效。"),
+		markdown("**消息与运行设置**\n保存后应用到当前机器人的所有会话。"),
 		hr(),
 		map[string]any{
 			"tag":  "form",
 			"name": "config_form",
 			"elements": []any{
-				markdown("**默认工作目录（cwd）**\n填写已存在的绝对路径或 ~/目录。当前 profile 中未通过 /cd 指定目录的会话使用此目录。"),
+				markdown("**默认工作目录**\n填写已存在的绝对路径或 ~/目录。单独设置过目录的会话继续使用原目录。"),
 				textInput("default_workspace", opts.DefaultWorkspace, "/path/to/project"),
-				markdown("**消息回复方式**\n_纯文本:agent 跑完一次性发出,不流式,体感最轻_\n_消息卡片:轻量流式 markdown 卡片,飞书原生打字机动画_"),
+				markdown("**消息回复方式**\n纯文本在任务结束后发送，消息卡片会随进度更新。"),
 				selectStatic("message_reply", string(messageReply), []any{
 					option("纯文本", "text"),
 					option("消息卡片(默认)", "markdown"),
 				}),
-				markdown("\n**工具调用显示**\n_显示:可以看到 bot 跑了什么命令、读了哪些文件等过程_\n_隐藏:只看 agent 最终的文字答复,跳过所有工具块_"),
+				markdown("**显示工具调用**"),
 				selectStatic("show_tool_calls", showHide(opts.ShowToolCalls), []any{
 					option("显示(默认)", "show"),
 					option("隐藏", "hide"),
 				}),
-				markdown("\n**COT 过程消息**\n_关闭:只发送最终回复_\n_简略:展示 agent 过程文本和工具摘要_\n_详细:额外展示工具参数和输出摘要_"),
+				markdown("**过程消息**\n简略模式显示进度和工具摘要，详细模式还会显示参数和输出摘要。"),
 				selectStatic("cot_messages", string(opts.CotMessages), []any{
 					option("关闭", "off"),
 					option("简略", "brief"),
 					option("详细", "detailed"),
 				}),
-				markdown("\n**并发上限**\n_全局同时运行的 agent 进程数(主要影响话题群多话题并行场景)_\n_默认 10,范围 1-50。超出的请求会 FIFO 排队_"),
+				markdown("**同时运行的任务数（1 至 50）**\n超过上限的任务按顺序排队。"),
 				textInput("max_concurrent_runs", fmt.Sprint(opts.MaxConcurrentRuns), "10"),
-				markdown("\n**run 探活(分钟)**\n_agent 长时间没输出时自动 kill,防止假死_\n_0 = 关闭(默认),范围 1-120。可被 `/timeout` 在单个 scope 覆盖_"),
+				markdown("**默认超时（分钟）**\n填写 1 至 120，填 0 关闭。可以在面板首页单独设置会话超时。"),
 				textInput("run_idle_timeout_minutes", fmt.Sprint(opts.RunIdleTimeoutMinutes), "0"),
-				markdown("\n**群里需要 @ bot**\n_是(默认):群和话题群里,不 @ bot 的消息不会触发回复,bot 不接群里聊天_\n_否:任何消息都会发给 agent(0.1.21 及更早版本的行为)_\n_私聊永远不需要 @;`@全员` 永远不响应_"),
+				markdown("**群聊中是否需要 @ 机器人**\n选择“否”后，机器人会处理群内每条消息。"),
 				selectStatic("require_mention_in_group", yesNoCN(opts.RequireMentionInGroup), []any{
 					option("是(默认)", "yes"),
 					option("否", "no"),

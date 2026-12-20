@@ -588,12 +588,12 @@ func TestHelpOnlyMarksSupportedCommandsAvailable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("/help returned error: %v", err)
 	}
-	if resp.Help == nil || !strings.Contains(resp.Markdown, "/new") || !strings.Contains(resp.Markdown, "/ws list") || !strings.Contains(resp.Markdown, "/help") {
-		t.Fatalf("/help response = %#v", resp)
+	if resp.Help == nil || len(resp.Help.Commands) != 3 || resp.Panel == nil || !resp.Panel.Admin {
+		t.Fatalf("missing panel: %+v", resp)
 	}
-	for _, supported := range []string{"/account", "/config", "/invite", "/remove", "/exit", "/reconnect", "/doctor", "/doc"} {
-		if !strings.Contains(resp.Markdown, supported) {
-			t.Fatalf("/help markdown missing supported command %s: %q", supported, resp.Markdown)
+	for i, want := range []string{"/config", "/status", "/stop"} {
+		if resp.Help.Commands[i].Command != want || !strings.Contains(resp.Markdown, want) {
+			t.Fatalf("shortcuts: %+v", resp.Help)
 		}
 	}
 	for _, command := range resp.Help.Commands {

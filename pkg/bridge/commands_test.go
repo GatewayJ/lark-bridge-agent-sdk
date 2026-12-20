@@ -135,7 +135,7 @@ func TestClientHandleCommandCoreWorkspaceAndHelp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("/help returned error: %v", err)
 	}
-	if help.Help == nil || !strings.Contains(help.Markdown, "/new") || !strings.Contains(help.Markdown, "/account") {
+	if help.Help == nil || help.Panel == nil || !help.Panel.Admin || !strings.Contains(help.Markdown, "/config") || !strings.Contains(help.Markdown, "/status") {
 		t.Fatalf("/help response = %#v", help)
 	}
 }

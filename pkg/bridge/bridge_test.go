@@ -1678,9 +1678,10 @@ printf '%s\n' '{"type":"turn.completed"}'
 	}); err != nil {
 		t.Fatalf("Emit command returned error: %v", err)
 	}
-	messages := waitBridgeSentMessages(t, transport, 1)
-	if !strings.Contains(messages[0].Content.Markdown, "/status") || !strings.Contains(messages[0].Content.Markdown, "/new") {
-		t.Fatalf("command reply markdown = %q", messages[0].Content.Markdown)
+	cards := waitBridgeSentCards(t, transport, 1)
+	body := mustMarshalCardKit(t, cards[0].Card)
+	if !strings.Contains(body, "/status") || !strings.Contains(body, `"cmd":"new"`) || strings.Contains(body, "config.form") {
+		t.Fatalf("user panel: %s", body)
 	}
 	if _, err := os.Stat(filepath.Join(cwd, "prompt.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("prompt file stat err = %v, want not exist", err)

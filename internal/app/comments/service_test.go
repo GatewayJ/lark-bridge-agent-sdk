@@ -513,3 +513,50 @@ func TestHandleSkipsMissingTargetReply(t *testing.T) {
 		t.Fatalf("missing reply dispatched: %+v, %v", result, err)
 	}
 }
+
+type readyCommentExecution struct {
+	*fakeCommentExecution
+	ready chan struct{}
+}
+
+func (e *readyCommentExecution) Subscribe(ctx context.Context) <-chan agentport.AgentEvent {
+	out := e.fakeCommentExecution.Subscribe(ctx)
+	close(e.ready)
+	return out
+}
+
+func TestCommentTimeoutChangesDuringRunAndPersistsForNextReply(t *testing.T) {
+	sessions := appsession.NewStore("")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for run := 0; run < 2; run++ {
+		execution := &readyCommentExecution{&fakeCommentExecution{block: true}, make(chan struct{})}
+		service := newTestService(t, newFakeCommentPorts(), &fakeCommentExecutor{execution: execution}, func(opts *Options) {
+			opts.Now = func() time.Time { return time.Now().Add(-2 * time.Minute) }
+			opts.Sessions = sessions
+			opts.NewExecutionScopeID = nil
+		})
+		done := make(chan string, 1)
+		go func() {
+			result, err := service.Handle(ctx, testCommentInput())
+			if err != nil {
+				done <- err.Error()
+				return
+			}
+			done <- result.Reason
+		}()
+		select {
+		case <-execution.ready:
+		case reason := <-done:
+			t.Fatalf("early return: %s", reason)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		if run == 0 {
+			sessions.SetIdleTimeoutMinutes(ScopeKey("doc-token", "comment-1"), 1)
+		}
+		if reason := <-done; reason != "policy-expired" || execution.stopCalls != 1 {
+			t.Fatalf("run %d: %s, stops=%d", run, reason, execution.stopCalls)
+		}
+	}
+}

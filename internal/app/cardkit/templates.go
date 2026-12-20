@@ -170,42 +170,14 @@ func ResumeCard(cwd string, entries []ResumeEntry) JSONCard {
 	return card2("🔁 恢复历史会话", elements)
 }
 
+// HelpCard keeps the legacy template format for SDK consumers.
 func HelpCard(agentName string) JSONCard {
-	if agentName == "" {
-		agentName = "Agent"
-	}
-	escapedAgentName := escapeMD(agentName)
-	return shell("💡 使用帮助", []any{
-		divMD(strings.Join([]string{
-			"**命令列表**",
-			"",
-			"- `/new` `/reset` — 清空当前 chat 的会话",
-			"- `/new chat [name]` — 新建群+新会话，自动拉你进群",
-			"- `/resume [N]` — 列出并恢复历史会话（最多 N 条）",
-			"- `/model [模型名称|default]` — 查看、指定当前会话的模型或恢复默认设置",
-			"- `/cd <path>` — 切换工作目录（会重置 session）",
-			"- `/ws list|save <name>|use <name>|remove <name>` — 工作目录",
-			"- `/account` — 查看当前应用；`/account change` 换 appId/secret 并重连",
-			"- `/config` — 调整偏好、访问控制和 lark-cli 身份策略",
-			"- `/status` — 当前状态",
-			"- `/stop` — 结束当前正在跑的任务（也可点卡片底部 ⏹ 终止 按钮）",
-			"- `/stop comment:<scopeHash>` — 管理员停止云文档评论任务",
-			"- `/timeout [N|off|default]` — 当前 session 的探活分钟数,`/config` 改全局默认",
-			"- `/timeout comment:<scopeHash> N` — 管理员设置云文档评论任务探活",
-			"- `/ps` — 列出本机所有 bot,标识当前正在回复的那个",
-			"- `/exit <id|#>` — 关掉指定 bot(用 `/ps` 看 id/序号)",
-			"- `/reconnect` — 强制重连 WebSocket(网络抖动后 bot 没反应时用)",
-			fmt.Sprintf("- `/doctor [描述]` — 把日志和描述交给 %s 自助诊断", escapedAgentName),
-			"- `/help` — 本帮助",
-			"",
-			fmt.Sprintf("其他内容直接交给 %s。", escapedAgentName),
-		}, "\n")),
-		hr(),
+	return shell("操作面板", []any{
+		divMD("`/config` 打开面板 · `/status` 查看状态 · `/stop` 停止任务"),
 		actions([]ButtonSpec{
-			{Text: "📊 状态", Value: map[string]any{"cmd": "status"}, Style: "primary"},
-			{Text: "🔁 恢复会话", Value: map[string]any{"cmd": "resume"}},
-			{Text: "📂 工作目录", Value: map[string]any{"cmd": "ws.list"}},
-			{Text: "🆕 新会话", Value: map[string]any{"cmd": "new"}},
+			{Text: "打开操作面板", Value: map[string]any{"cmd": "config"}, Style: "primary"},
+			{Text: "查看状态", Value: map[string]any{"cmd": "status"}},
+			{Text: "停止任务", Value: map[string]any{"cmd": "panel.stop"}},
 		}),
 	})
 }

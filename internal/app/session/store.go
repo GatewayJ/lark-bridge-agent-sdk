@@ -16,11 +16,13 @@ type Entry struct {
 }
 
 type Store struct {
-	mu      sync.Mutex
-	path    string
-	data    map[string]Entry
-	lastErr error
-	now     func() time.Time
+	defaultIdle  time.Duration
+	idleWatchers map[string]map[chan struct{}]struct{}
+	mu           sync.Mutex
+	path         string
+	data         map[string]Entry
+	lastErr      error
+	now          func() time.Time
 }
 
 func NewStore(path string) *Store {
@@ -146,6 +148,7 @@ func (s *Store) SetIdleTimeoutMinutes(scopeID string, minutes int) {
 	prev.UpdatedAt = s.now().UnixMilli()
 	s.data[scopeID] = prev
 	s.persistLocked()
+	s.notifyIdleLocked(scopeID)
 }
 
 func (s *Store) ClearIdleTimeoutOverride(scopeID string) bool {
@@ -159,6 +162,7 @@ func (s *Store) ClearIdleTimeoutOverride(scopeID string) bool {
 	prev.UpdatedAt = s.now().UnixMilli()
 	s.data[scopeID] = prev
 	s.persistLocked()
+	s.notifyIdleLocked(scopeID)
 	return true
 }
 

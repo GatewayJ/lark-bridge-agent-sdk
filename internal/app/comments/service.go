@@ -236,7 +236,7 @@ func (s *Service) Handle(ctx context.Context, input intake.CommentInput) (Result
 		}
 	}()
 
-	policy, watchdogEnabled, err := s.evaluatePolicy(input, target, prompt, workspaceResult, executionScopeID, commentThreadScopeKey, docSessionScopeKey)
+	policy, err := s.evaluatePolicy(input, target, prompt, workspaceResult, docSessionScopeKey)
 	if err != nil {
 		return base, err
 	}
@@ -270,7 +270,7 @@ func (s *Service) Handle(ctx context.Context, input intake.CommentInput) (Result
 		return base, err
 	}
 
-	reply, reason, err := s.collectReply(ctx, execution, docSessionScopeKey, policy.Allow, watchdogEnabled)
+	reply, reason, err := s.collectReply(ctx, execution, docSessionScopeKey, policy.Allow, commentThreadScopeKey)
 	if err != nil {
 		return base, err
 	}
@@ -288,10 +288,8 @@ func (s *Service) Handle(ctx context.Context, input intake.CommentInput) (Result
 	return base, nil
 }
 
-func (s *Service) evaluatePolicy(input intake.CommentInput, target Target, prompt string, workspaceResult WorkspaceResult, executionScopeID string, commentThreadScopeKey string, docSessionScopeKey string) (runpolicy.Result, bool, error) {
-	timeout, watchdogEnabled := commentRunTimeout(s.opts.Sessions, executionScopeID, commentThreadScopeKey)
-	now := s.now()
-	result, err := runpolicy.Evaluate(runpolicy.Input{
+func (s *Service) evaluatePolicy(input intake.CommentInput, target Target, prompt string, workspaceResult WorkspaceResult, docSessionScopeKey string) (runpolicy.Result, error) {
+	return runpolicy.Evaluate(runpolicy.Input{
 		Scope: runpolicy.ScopeContext{
 			Source:         runpolicy.SourceComment,
 			ActorID:        input.Operator.OpenID,
@@ -309,10 +307,8 @@ func (s *Service) evaluatePolicy(input intake.CommentInput, target Target, promp
 		Access:        access.Decision{OK: true, Reason: access.ReasonCommentMention},
 		Capability:    s.opts.Capability,
 		ProfileConfig: s.opts.ProfileConfig,
-		Now:           now,
-		TTL:           timeout,
+		Now:           s.now(),
 	})
-	return result, watchdogEnabled, err
 }
 
 func (s *Service) submitRun(ctx context.Context, executionScopeID string, policy runpolicy.Allow, sessionID string, threadID string) (RunExecution, error) {
@@ -335,21 +331,16 @@ func (s *Service) submitRun(ctx context.Context, executionScopeID string, policy
 	})
 }
 
-func (s *Service) collectReply(ctx context.Context, execution RunExecution, sessionScopeID string, policy runpolicy.Allow, watchdogEnabled bool) (string, string, error) {
+func (s *Service) collectReply(ctx context.Context, execution RunExecution, sessionScopeID string, policy runpolicy.Allow, thread string) (string, string, error) {
 	subCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	events := execution.Subscribe(subCtx)
 
-	var timeout <-chan time.Time
-	if watchdogEnabled {
-		delay := time.Until(policy.ExpiresAt)
-		if delay < 0 {
-			delay = 0
-		}
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		timeout = timer.C
-	}
+	changes, unsubscribe := s.opts.Sessions.WatchIdleTimeout(thread)
+	defer unsubscribe()
+	idle := idleTimer{lastOutput: s.now()}
+	defer idle.stop()
+	idle.configure(s.opts.Sessions.IdleTimeout(thread))
+	events := execution.Subscribe(subCtx)
 
 	var answer strings.Builder
 	var errorMessage string
@@ -358,13 +349,20 @@ func (s *Service) collectReply(ctx context.Context, execution RunExecution, sess
 		case <-ctx.Done():
 			_ = execution.Stop(context.Background())
 			return "", "", ctx.Err()
-		case <-timeout:
+		case <-changes:
+			idle.configure(s.opts.Sessions.IdleTimeout(thread))
+		case <-idle.deadline:
+			if current := s.opts.Sessions.IdleTimeout(thread); current != idle.duration {
+				idle.configure(current)
+				continue
+			}
 			_ = execution.Stop(context.Background())
 			return "本次评论任务已超时，请重新 @ 我。", "policy-expired", nil
 		case event, ok := <-events:
 			if !ok {
 				return finalizeReply(answer.String(), errorMessage), "completed", nil
 			}
+			idle.activity()
 			_ = runflow.RecordSessionEvent(runflow.RecordSessionEventInput{
 				ScopeID:        sessionScopeID,
 				Sessions:       s.opts.Sessions,
@@ -486,25 +484,6 @@ func (r Result) skip(reason string) Result {
 	r.Status = ResultSkipped
 	r.Reason = reason
 	return r
-}
-
-func commentRunTimeout(sessions *appsession.Store, executionScopeID string, commentThreadScopeKey string) (time.Duration, bool) {
-	if sessions == nil {
-		return 0, false
-	}
-	if minutes, ok := sessions.GetIdleTimeoutMinutes(executionScopeID); ok {
-		if minutes > 0 {
-			return time.Duration(minutes) * time.Minute, true
-		}
-		return 0, false
-	}
-	if minutes, ok := sessions.GetIdleTimeoutMinutes(commentThreadScopeKey); ok {
-		if minutes > 0 {
-			return time.Duration(minutes) * time.Minute, true
-		}
-		return 0, false
-	}
-	return 0, false
 }
 
 func finalizeReply(answer string, errorMessage string) string {

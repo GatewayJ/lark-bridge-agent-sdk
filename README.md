@@ -38,6 +38,18 @@ go install github.com/GatewayJ/lark-bridge-agent-sdk/cmd/lark-channel-bridge@lat
 
 The module targets Go 1.23 or newer.
 
+## Chat controls
+
+Send `/config` or `/help` to open the same panel. Use `/status` to check the
+current session or `/stop` to interrupt it directly. Existing commands still work.
+
+The panel offers model selection, session timeouts and session management.
+Resume history is available in direct messages. Administrators can also manage
+workspaces, messaging and runtime preferences, access, app credentials,
+services and comment tasks. Each action checks the operator’s permissions.
+
+In groups, the admin panel only controls access for the current group. Open a direct message to view the full access list or change app credentials. Access lists are read-only without `ConfigPath`. Comment timeout changes apply to active runs and future replies on that comment.
+
 ## Minimal Codex + Feishu Example
 
 ```go
@@ -157,7 +169,7 @@ The command requires a Codex version that supports `thread/compact/start`.
 It uses the configured Codex binary and home, shares the normal process limit,
 and rejects requests while the same conversation is busy. `/stop` cancels a
 running compaction. Missing sessions, unsupported agents or APIs, failures, and
-the ten-minute timeout produce an explicit response. `/help` lists the command.
+the ten-minute timeout produce an explicit response. The same action is available under session management in `/config`.
 
 ## Prompt context
 

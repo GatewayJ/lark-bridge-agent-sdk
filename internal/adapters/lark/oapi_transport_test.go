@@ -997,3 +997,31 @@ func TestModelPickerOption(t *testing.T) {
 		t.Fatalf("action = %v", card.ActionValue)
 	}
 }
+
+func TestPanelCallbackResolvesDirectChat(t *testing.T) {
+	event := &channeltypes.CardActionEvent{ChatID: "oc_dm", MessageID: "om_panel", Operator: channeltypes.CardActionOperator{OpenID: "ou_member"}}
+	check := func(transport *OAPITransport) {
+		t.Helper()
+		a := transport.mapCardAction(context.Background(), event)
+		if a.ResolvedMode != appintake.ChatModeP2P || a.ChatID != "oc_dm" {
+			t.Fatalf("action=%+v", a)
+		}
+	}
+	transport := new(OAPITransport)
+	transport.mapMessage(&channeltypes.NormalizedMessage{ChatID: event.ChatID, ChatType: "p2p"})
+	check(transport)
+	server := newOAPICommentTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			writeOAPIJSON(t, w, map[string]any{"code": 0, "msg": "ok", "tenant_access_token": "tenant-token", "expire": 7200})
+		case "/open-apis/im/v1/chats/oc_dm":
+			writeOAPIJSON(t, w, map[string]any{"code": 0, "data": map[string]any{"chat_mode": "p2p"}})
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	})
+	check(newOAPICommentTestTransport(t, server))
+	if a := new(OAPITransport).mapCardAction(context.Background(), event); a.ResolvedMode != appintake.ChatModeGroup {
+		t.Fatal("unknown chat must use group permissions")
+	}
+}

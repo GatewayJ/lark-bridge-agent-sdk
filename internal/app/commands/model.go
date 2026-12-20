@@ -32,7 +32,7 @@ func (s *Service) handleModel(ctx context.Context, req Request) (Response, error
 	current := s.opts.SessionCatalog.CurrentFor(identity)
 	preview := false
 	effort := ""
-	if req.FromCard {
+	if req.FromCard && model != "" {
 		action, arg, _ := strings.Cut(model, " ")
 		if action != "submit" && action != "pick" {
 			return message(req.Command, "无效的模型操作。"), nil

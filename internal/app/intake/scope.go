@@ -3,6 +3,7 @@ package intake
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 )
 
 const CurrentThread = "current"
@@ -112,6 +113,15 @@ func CommentDocumentScopeKey(fileToken string) string {
 
 func CommentScopeKey(fileToken, commentID string) string {
 	return "comment:" + tokenDigest(fileToken+":"+commentID)
+}
+
+// CommentThreadKey removes the per-run suffix used to target a single execution.
+func CommentThreadKey(scope string) string {
+	if id, ok := strings.CutPrefix(scope, "comment:"); ok {
+		thread, _, _ := strings.Cut(id, ":")
+		return "comment:" + thread
+	}
+	return scope
 }
 
 func chatScopeKey(chatID, threadID string) string {

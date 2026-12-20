@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/configstore"
+	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/intake"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/larkcli"
+	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/panel"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/runexecutor"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/secretstore"
 	appsession "github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/session"
@@ -55,6 +57,7 @@ const (
 	ResponsePS        ResponseKind = "ps"
 	ResponseSession   ResponseKind = "session"
 	ResponseWorkspace ResponseKind = "workspace"
+	ResponsePanel     ResponseKind = "panel"
 	ResponseHelp      ResponseKind = "help"
 	ResponseExit      ResponseKind = "exit"
 	ResponseReconnect ResponseKind = "reconnect"
@@ -315,6 +318,7 @@ type ModelView struct {
 }
 
 type Response struct {
+	Panel     *panel.View    `json:"panel,omitempty"`
 	Model     *ModelView     `json:"model,omitempty"`
 	Handled   bool           `json:"handled"`
 	Command   string         `json:"command,omitempty"`
@@ -590,8 +594,22 @@ func (s *Service) Handle(ctx context.Context, req Request) (Response, error) {
 	req.Command = cmd
 	req.Args = args
 
-	if isAdminCommand(cmd) && !s.canAdmin(req) {
-		return message(cmd, "❌ 此命令仅管理员可用。"), nil
+	if cmd == "/help" || (cmd == "/config" && args == "") {
+		return s.panelHome(req), nil
+	}
+	if cmd == "/panel" && req.FromCard {
+		return s.handlePanel(ctx, req)
+	}
+	if isAdminCommand(cmd) {
+		if !s.canAdmin(req) {
+			return message(cmd, "❌ 此命令仅管理员可用。"), nil
+		}
+		if req.ChatMode != ChatModeP2P && !groupAdminCommand(cmd, args) {
+			return message(cmd, privateSettingsHint), nil
+		}
+		if (cmd == "/invite" || cmd == "/remove") && s.opts.ConfigPath == "" {
+			return message(cmd, accessReadOnlyHint), nil
+		}
 	}
 
 	switch cmd {
@@ -615,8 +633,6 @@ func (s *Service) Handle(ctx context.Context, req Request) (Response, error) {
 		return s.handleTimeout(ctx, req)
 	case "/ps":
 		return s.handlePS(req), nil
-	case "/help":
-		return s.handleHelp(req), nil
 	case "/exit":
 		return s.handleExit(ctx, req), nil
 	case "/reconnect":
@@ -1352,7 +1368,7 @@ func (s *Service) handleExit(ctx context.Context, req Request) Response {
 		return exitResponse("用法:`/exit <id|#>` —— `id` 是 `/ps` 显示的短 id,`#` 是序号。\n"+
 			fmt.Sprintf("当前正在回复你的是 `%s`。", s.opts.ProcessID), view)
 	}
-	entry, rank, ok := s.resolveProcessTarget(target)
+	entry, rank, ok := s.resolveProcessTarget(target, req.FromCard)
 	if !ok {
 		return exitResponse(fmt.Sprintf("❌ 没找到匹配的 bot:`%s`。发 `/ps` 看可选目标。", target), view)
 	}
@@ -1539,7 +1555,7 @@ func (s *Service) runDoctorEcho(ctx context.Context, submitter doctorSubmitter, 
 func (s *Service) handleConfig(ctx context.Context, req Request) (Response, error) {
 	sub := firstField(req.Args)
 	switch sub {
-	case "":
+	case "form":
 		view, err := s.configSnapshotView(ctx, "form")
 		if err != nil {
 			return Response{}, err
@@ -1555,6 +1571,9 @@ func (s *Service) handleConfig(ctx context.Context, req Request) (Response, erro
 		}
 		if view.Failure != "" {
 			return configResponse("❌ 保存失败:"+view.Failure, view), nil
+		}
+		if s.opts.Sessions != nil {
+			s.opts.Sessions.SetDefaultIdleTimeout(time.Duration(view.Snapshot.RunIdleTimeoutMinutes) * time.Minute)
 		}
 		return configResponse("✅ 偏好已保存。", view), nil
 	case "cancel":
@@ -1788,7 +1807,7 @@ func (s *Service) handleInvite(ctx context.Context, req Request) (Response, erro
 			return accessResponse("❌ `/invite group` 只能在群里发，在私聊里没有 chat_id 可以加。", view), nil
 		}
 		already := false
-		accessAfter, err := s.saveAccess(func(current profile.Access) profile.Access {
+		_, err := s.saveAccess(func(current profile.Access) profile.Access {
 			already = contains(current.AllowedChats, req.ChatID)
 			if !already {
 				current.AllowedChats = append(current.AllowedChats, req.ChatID)
@@ -1801,7 +1820,7 @@ func (s *Service) handleInvite(ctx context.Context, req Request) (Response, erro
 		if err != nil {
 			return Response{}, err
 		}
-		fillAccessView(view, accessAfter)
+
 		if already {
 			return accessResponse("✅ 当前群已在白名单里，无需重复添加。", view), nil
 		}
@@ -1857,7 +1876,7 @@ func (s *Service) handleRemove(ctx context.Context, req Request) (Response, erro
 			return accessResponse("`/remove group` 请在要移除的群里发，私聊里没有可移除的群。", view), nil
 		}
 		missing := false
-		accessAfter, err := s.saveAccess(func(current profile.Access) profile.Access {
+		_, err := s.saveAccess(func(current profile.Access) profile.Access {
 			next, removed := removeString(current.AllowedChats, req.ChatID)
 			current.AllowedChats = next
 			missing = !removed
@@ -1871,7 +1890,7 @@ func (s *Service) handleRemove(ctx context.Context, req Request) (Response, erro
 		if err != nil {
 			return Response{}, err
 		}
-		fillAccessView(view, accessAfter)
+
 		if missing {
 			return accessResponse("✅ 当前群本来就不在响应名单里，无需移除。", view), nil
 		}
@@ -1925,7 +1944,7 @@ func (s *Service) handleDoc(req Request) Response {
 	}
 }
 
-func (s *Service) resolveProcessTarget(target string) (ProcessEntry, int, bool) {
+func (s *Service) resolveProcessTarget(target string, exact bool) (ProcessEntry, int, bool) {
 	if s.opts.Processes == nil {
 		return ProcessEntry{}, 0, false
 	}
@@ -1933,6 +1952,14 @@ func (s *Service) resolveProcessTarget(target string) (ProcessEntry, int, bool) 
 	sort.Slice(processes, func(i, j int) bool {
 		return processes[i].StartedAt.Before(processes[j].StartedAt)
 	})
+	if exact {
+		for i, entry := range processes {
+			if entry.ID == target {
+				return entry, i + 1, true
+			}
+		}
+		return ProcessEntry{}, 0, false
+	}
 	indexText := strings.TrimPrefix(target, "#")
 	if index, err := strconv.Atoi(indexText); err == nil && index > 0 && index <= len(processes) {
 		return processes[index-1], index, true
@@ -2092,11 +2119,6 @@ func writeRootConfig(path string, root configstore.RootConfig) error {
 }
 
 func (s *Service) saveAccess(mutate func(profile.Access) profile.Access) (profile.Access, error) {
-	if s.opts.ConfigPath == "" {
-		next := mutate(s.opts.ProfileConfig.Access)
-		s.opts.ProfileConfig.Access = next
-		return next, nil
-	}
 	var out profile.Access
 	err := s.mutateRootProfile(func(_ *configstore.RootConfig, prof *configstore.ProfileConfig) error {
 		current := accessFromStore(prof.Access)
@@ -2415,7 +2437,7 @@ func parseTimeoutTarget(input string, currentScope string) timeoutTarget {
 	}
 	if strings.HasPrefix(first, "comment:") {
 		return timeoutTarget{
-			scope:    first,
+			scope:    intake.CommentThreadKey(first),
 			value:    strings.Join(parts[1:], " "),
 			targeted: true,
 		}
@@ -2767,53 +2789,6 @@ func defaultChatName(agentName string, now time.Time) string {
 		now = time.Now()
 	}
 	return fmt.Sprintf("%s · %d-%d %02d:%02d", agentName, int(now.Month()), now.Day(), now.Hour(), now.Minute())
-}
-
-func (s *Service) handleHelp(req Request) Response {
-	view := &HelpView{Commands: supportedHelpCommands()}
-	lines := []string{"**命令列表**", ""}
-	for _, command := range view.Commands {
-		if !command.Supported {
-			continue
-		}
-		lines = append(lines, fmt.Sprintf("- `%s` — %s", command.Command, command.Description))
-	}
-	lines = append(lines, "", fmt.Sprintf("其他内容直接交给 %s。", emptyAs(s.opts.AgentName, "Agent")))
-	return Response{
-		Handled:  true,
-		Command:  req.Command,
-		Kind:     ResponseHelp,
-		Markdown: strings.Join(lines, "\n"),
-		Help:     view,
-	}
-}
-
-func supportedHelpCommands() []HelpCommand {
-	return []HelpCommand{
-		{Command: "/compact", Description: "压缩当前 Codex 会话并保留会话 ID", Supported: true},
-		{Command: "/model [模型名称|default]", Description: "查看、指定当前会话的模型或恢复默认设置", Supported: true},
-		{Command: "/new", Description: "清空当前 scope 的会话", Supported: true},
-		{Command: "/new chat [name]", Description: "新建群和新会话并邀请当前发送者", Supported: true},
-		{Command: "/reset", Description: "清空当前 scope 的会话", Supported: true},
-		{Command: "/resume [N]", Description: "列出并恢复历史会话（最多 N 条）", Supported: true},
-		{Command: "/cd <path>", Description: "切换工作目录（会重置 session）", Supported: true},
-		{Command: "/ws list|save <name>|use <name>|remove <name>", Description: "管理当前 scope 的命名工作目录", Supported: true},
-		{Command: "/status", Description: "查看当前状态", Supported: true},
-		{Command: "/stop", Description: "结束当前正在跑的任务", Supported: true},
-		{Command: "/stop comment:<scopeHash>", Description: "管理员停止云文档评论任务", Supported: true},
-		{Command: "/timeout [N|off|default]", Description: "设置或清除当前 session 的探活分钟数", Supported: true},
-		{Command: "/timeout comment:<scopeHash> N", Description: "管理员设置云文档评论任务探活", Supported: true},
-		{Command: "/ps", Description: "列出本机 bridge 进程", Supported: true},
-		{Command: "/exit <id|#>", Description: "关闭指定 bridge 进程", Supported: true},
-		{Command: "/reconnect [--wait]", Description: "重连当前 bridge", Supported: true},
-		{Command: "/doctor", Description: "运行自检并输出诊断结构", Supported: true},
-		{Command: "/config", Description: "查看或提交 profile 偏好配置", Supported: true},
-		{Command: "/account", Description: "查看或更新 App 凭据", Supported: true},
-		{Command: "/invite user|admin|group", Description: "维护 profile 访问名单", Supported: true},
-		{Command: "/remove user|admin|group", Description: "从 profile 访问名单移除", Supported: true},
-		{Command: "/doc", Description: "云文档 workspace 绑定兼容 no-op", Supported: true},
-		{Command: "/help", Description: "本帮助", Supported: true},
-	}
 }
 
 func (s *Service) archiveCurrentSession(req Request) (bool, error) {

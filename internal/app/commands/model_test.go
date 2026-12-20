@@ -31,7 +31,7 @@ func TestModelCommandFollowsCurrentSession(t *testing.T) {
 				}
 				return resp
 			}
-			command("/help", "/model")
+			command("/help", "/config")
 			command("/model", "CLI 默认模型")
 			command("/model provider/model:latest", "provider/model:latest")
 			if _, active := catalog.ActiveFor(identity); active {

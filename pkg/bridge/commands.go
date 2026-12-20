@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/commands"
+	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/panel"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/runexecutor"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/access"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/profile"
@@ -53,7 +54,11 @@ type CommandModelView struct {
 	Options       []string `json:"options,omitempty"`
 }
 
+type CommandPanelView = panel.View
+type CommandPanelChoice = panel.Choice
+
 type CommandResponse struct {
+	Panel     *CommandPanelView     `json:"panel,omitempty"`
 	Model     *CommandModelView     `json:"model,omitempty"`
 	Handled   bool                  `json:"handled"`
 	Command   string                `json:"command,omitempty"`
@@ -323,6 +328,7 @@ const (
 	CommandResponsePS        CommandResponseKind = "ps"
 	CommandResponseSession   CommandResponseKind = "session"
 	CommandResponseWorkspace CommandResponseKind = "workspace"
+	CommandResponsePanel     CommandResponseKind = "panel"
 	CommandResponseHelp      CommandResponseKind = "help"
 	CommandResponseExit      CommandResponseKind = "exit"
 	CommandResponseReconnect CommandResponseKind = "reconnect"
