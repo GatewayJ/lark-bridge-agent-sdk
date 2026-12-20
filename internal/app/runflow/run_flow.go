@@ -140,6 +140,7 @@ func Start(ctx context.Context, input StartInput) (StartResult, error) {
 		SessionID:     session.SessionID,
 		ThreadID:      session.ThreadID,
 		Model:         cmp.Or(input.Model, session.Model),
+		Effort:        session.Effort,
 		Images:        codexImages(input.Capability, policy.Attachments),
 		StopGraceMs:   input.StopGraceMs,
 		Nowait:        input.Nowait,
@@ -206,6 +207,10 @@ func RecordSessionEvent(input RecordSessionEventInput) error {
 	if now.IsZero() {
 		now = time.Now()
 	}
+	var model string
+	if input.Event.Model != nil {
+		model = *input.Event.Model
+	}
 	if input.Capability.AgentID == capability.IDClaude && input.Event.SessionID != nil && *input.Event.SessionID != "" {
 		cwdRealpath := input.Policy.CWDRealpath
 		if input.Event.CWD != nil && *input.Event.CWD != "" {
@@ -219,8 +224,9 @@ func RecordSessionEvent(input RecordSessionEventInput) error {
 					CWDRealpath:       cwdRealpath,
 					PolicyFingerprint: input.Policy.PolicyFingerprint,
 				},
-				Now:       now,
-				SessionID: *input.Event.SessionID,
+				Now:           now,
+				SessionID:     *input.Event.SessionID,
+				ReportedModel: model,
 			})
 			if err != nil {
 				return err
@@ -239,8 +245,9 @@ func RecordSessionEvent(input RecordSessionEventInput) error {
 				CWDRealpath:       input.Policy.CWDRealpath,
 				PolicyFingerprint: input.Policy.PolicyFingerprint,
 			},
-			Now:      now,
-			ThreadID: *input.Event.ThreadID,
+			Now:           now,
+			ThreadID:      *input.Event.ThreadID,
+			ReportedModel: model,
 		})
 		return err
 	}

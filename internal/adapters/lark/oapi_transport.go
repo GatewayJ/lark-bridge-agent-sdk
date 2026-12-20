@@ -1588,6 +1588,11 @@ func (t *OAPITransport) mapCardAction(ctx context.Context, event *channeltypes.C
 		mode = appintake.ChatModeTopic
 		chatType = appintake.ChatTypeGroup
 	}
+	value := event.Action.Value
+	if value["cmd"] == "model.pick" && event.Action.Option != "" {
+		value = cloneIngressMap(value)
+		value["arg"] = event.Action.Option
+	}
 	return &appintake.CardActionInput{
 		EventID:      event.EventID,
 		MessageID:    event.MessageID,
@@ -1599,7 +1604,7 @@ func (t *OAPITransport) mapCardAction(ctx context.Context, event *channeltypes.C
 			OpenID: event.Operator.OpenID,
 			UserID: event.Operator.UserID,
 		},
-		ActionValue: event.Action.Value,
+		ActionValue: value,
 		FormValue:   event.Action.FormValue,
 		RawContent:  event.RawEvent,
 		Metadata: map[string]any{

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	agentport "github.com/GatewayJ/lark-bridge-agent-sdk/internal/ports/agent"
 )
 
 var errServerClosed = errors.New("Codex app-server connection closed")
@@ -187,10 +189,12 @@ type appServer struct {
 	out   chan any
 	done  chan struct{}
 
-	mu      sync.Mutex
-	nextID  int
-	pending map[int]chan rpcMessage
-	threads map[string]*serverThread
+	mu            sync.Mutex
+	nextID        int
+	pending       map[int]chan rpcMessage
+	threads       map[string]*serverThread
+	modelCatalog  agentport.ModelCatalog
+	modelsUpdated time.Time
 }
 
 func (a *Adapter) openServer(ctx context.Context) (*appServer, error) {

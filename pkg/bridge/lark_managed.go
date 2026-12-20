@@ -1625,6 +1625,11 @@ func (i *managedLarkIntake) sendCommandCardResponse(ctx context.Context, msg app
 
 func (i *managedLarkIntake) commandResponseCard(ctx context.Context, response CommandResponse) map[string]any {
 	switch response.Kind {
+	case CommandResponseModel:
+		if view := response.Model; view != nil {
+			return appcardkit.ModelFormCard(appcardkit.ModelFormOptions(*view))
+		}
+		return nil
 	case CommandResponseResume:
 		if response.Resume == nil || response.Resume.Applied {
 			return nil

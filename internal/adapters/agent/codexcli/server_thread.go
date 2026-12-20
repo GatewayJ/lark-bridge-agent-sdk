@@ -15,6 +15,7 @@ type threadConfig struct {
 	cwd          string
 	instructions string
 	model        string
+	effort       string
 }
 
 func (s *appServer) config(ctx context.Context, opts agentport.AgentRunOptions, instructions string) (threadConfig, error) {
@@ -25,10 +26,12 @@ func (s *appServer) config(ctx context.Context, opts agentport.AgentRunOptions, 
 	var resp struct {
 		Config *struct {
 			Model        string
+			Effort       string `json:"model_reasoning_effort"`
 			Instructions string `json:"developer_instructions"`
 		}
 	}
 	if err == nil && json.Unmarshal(data, &resp) == nil && resp.Config != nil {
+		cfg.effort = resp.Config.Effort
 		cfg.instructions = mergeInstructions(resp.Config.Instructions, instructions)
 		if cfg.model == "" {
 			cfg.model = resp.Config.Model
@@ -45,25 +48,75 @@ func (s *appServer) config(ctx context.Context, opts agentport.AgentRunOptions, 
 	return cfg, nil
 }
 
-func (s *appServer) defaultModel(ctx context.Context) (string, error) {
-	data, err := s.call(ctx, "model/list", map[string]bool{"includeHidden": true})
-	if err != nil {
-		return "", err
+func (a *Adapter) Models(ctx context.Context, cwd string) agentport.ModelCatalog {
+	m := a.server()
+	if m == nil {
+		return agentport.ModelCatalog{}
 	}
-	var result struct {
-		Data []struct {
-			Model     string
-			IsDefault bool
+	s, err := m.connection(ctx)
+	if err != nil {
+		return agentport.ModelCatalog{}
+	}
+	cfg, _ := s.config(ctx, agentport.AgentRunOptions{CWD: cwd}, "")
+	catalog, _ := s.listModels(ctx, false)
+	if cfg.model != "" {
+		catalog.DefaultModel = cfg.model
+	}
+	catalog.ConfiguredEffort = cfg.effort
+	return catalog
+}
+
+func (s *appServer) defaultModel(ctx context.Context) (string, error) {
+	catalog, err := s.listModels(ctx, true)
+	if err == nil && catalog.DefaultModel == "" {
+		err = errors.New("Codex did not report a default model")
+	}
+	return catalog.DefaultModel, err
+}
+
+func (s *appServer) listModels(ctx context.Context, includeHidden bool) (agentport.ModelCatalog, error) {
+	// Reuse the full catalog for turn defaults. Picker requests always refresh the visible models.
+	if includeHidden {
+		s.mu.Lock()
+		cached, updated := s.modelCatalog, s.modelsUpdated
+		s.mu.Unlock()
+		if time.Since(updated) < time.Minute {
+			return cached, nil
 		}
 	}
-	if json.Unmarshal(data, &result) == nil {
+	params := map[string]any{"includeHidden": includeHidden}
+	var catalog agentport.ModelCatalog
+	for {
+		data, err := s.call(ctx, "model/list", params)
+		if err != nil {
+			return catalog, err
+		}
+		var result struct {
+			Data       []agentport.ModelInfo
+			NextCursor string
+		}
+		if err := json.Unmarshal(data, &result); err != nil {
+			return catalog, err
+		}
 		for _, m := range result.Data {
-			if m.IsDefault && m.Model != "" {
-				return m.Model, nil
+			if m.Model == "" {
+				continue
+			}
+			catalog.Models = append(catalog.Models, m)
+			if m.IsDefault {
+				catalog.DefaultModel = m.Model
 			}
 		}
+		if result.NextCursor == "" || result.NextCursor == params["cursor"] {
+			if includeHidden {
+				s.mu.Lock()
+				s.modelCatalog, s.modelsUpdated = catalog, time.Now()
+				s.mu.Unlock()
+			}
+			return catalog, nil
+		}
+		params["cursor"] = result.NextCursor
 	}
-	return "", errors.New("Codex did not report a default model")
 }
 
 type serverThread struct {

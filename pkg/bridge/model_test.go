@@ -73,10 +73,10 @@ func TestManagedModelCommandKeepsQueuedMessagesAndSession(t *testing.T) {
 	binary := writeBridgeFakeCodex(t, `
 printf '%s\n' "$@" > args.txt
 if [ "$1" = "-p" ]; then
-  printf '%s\n' '{"type":"system","subtype":"init","session_id":"claude-session"}' '{"type":"result","result":"done"}'
+  printf '%s\n' '{"type":"system","subtype":"init","session_id":"claude-session","model":"reported-default"}' '{"type":"result","result":"done"}'
 else
   cat > /dev/null
-  printf '%s\n' '{"type":"thread.started","thread_id":"codex-thread"}' '{"type":"agent_message","message":"done"}' '{"type":"turn.completed"}'
+  printf '%s\n' '{"type":"thread.started","thread_id":"codex-thread","model":"reported-default"}' '{"type":"agent_message","message":"done"}' '{"type":"turn.completed"}'
 fi
 `)
 	for _, agent := range []string{"codex", "claude"} {
@@ -85,6 +85,7 @@ fi
 			cwd := t.TempDir()
 			path := filepath.Join(t.TempDir(), "catalog.json")
 			users := []string{"ou_user"}
+			transport := NewFakeLarkTransport(LarkBotIdentity{})
 			open := func() *managedLarkIntake {
 				t.Helper()
 				var client *Client
@@ -102,7 +103,7 @@ fi
 				}
 				t.Cleanup(client.ReleaseCommandState)
 				return newManagedLarkIntake(managedLarkIntakeOptions{
-					Client: client, Transport: NewFakeLarkTransport(LarkBotIdentity{}),
+					Client: client, Transport: transport,
 					Managed: LarkManagedOptions{MessageQuietPeriod: time.Hour, MessageReplyMode: LarkReplyMarkdown},
 				})
 			}
@@ -132,7 +133,49 @@ fi
 			if args := flush(); !strings.Contains(args, "--model\nfirst-model\n") {
 				t.Fatalf("fresh arguments = %s", args)
 			}
-			send("/model next-model")
+			cards := transport.SentCardSnapshot()
+			if len(cards) == 0 {
+				t.Fatal("missing model card")
+			}
+			body := cards[0].Card["body"].(map[string]any)
+			form := body["elements"].([]any)[1].(map[string]any)
+			fields := form["elements"].([]any)
+			picker := fields[0].(map[string]any)
+			if picker["tag"] != "select_static" || picker["initial_option"] != "first-model" || picker["name"] != "model" {
+				t.Fatalf("picker = %v", picker)
+			}
+			if agent == "codex" {
+				effort := fields[2].(map[string]any)
+				if effort["name"] != "effort" || effort["initial_option"] != "default" {
+					t.Fatalf("effort picker = %v", effort)
+				}
+			}
+			button := fields[len(fields)-1].(map[string]any)
+			action := button["behaviors"].([]any)[0].(map[string]any)["value"].(map[string]any)
+			submit := func(value string) {
+				t.Helper()
+				values := map[string]any{"model": value}
+				if agent == "codex" {
+					values["effort"] = "high"
+					if value == "default" {
+						values["effort"] = "default"
+					}
+				}
+				result, err := intake.Dispatch(ctx, CardActionDispatchInput{
+					EventID: "evt_" + value, MessageID: "om_card", ChatID: "oc_dm",
+					ChatType: LarkChatTypeP2P, ResolvedMode: LarkChatModeP2P,
+					Operator: LarkActor{OpenID: "ou_user"}, ActionValue: action, FormValue: values,
+				})
+				if err != nil || result.Outcome != CardDispatchCommand {
+					t.Fatalf("submit = %+v, %v", result, err)
+				}
+			}
+			next := "gpt-5.2"
+			if agent == "claude" {
+				next = "sonnet"
+			}
+			submit(next)
+			submit("")
 			intake.Close()
 			intake = open()
 			defer intake.Close()
@@ -141,13 +184,20 @@ fi
 			if agent == "claude" {
 				sessionID = "claude-session"
 			}
-			if args := flush(); !strings.Contains(args, "--model\nnext-model\n") || !strings.Contains(args, sessionID) {
+			if args := flush(); !strings.Contains(args, "--model\n"+next+"\n") || !strings.Contains(args, sessionID) {
 				t.Fatalf("resumed arguments = %s", args)
 			}
-			send("/model default")
+			if agent == "codex" && !strings.Contains(readBridgeFile(t, filepath.Join(cwd, "args.txt")), `model_reasoning_effort="high"`) {
+				t.Fatal("missing effort on resume")
+			}
+			submit("default")
 			send("continue with default")
-			if args := flush(); strings.Contains(args, "--model\n") || !strings.Contains(args, sessionID) {
+			if args := flush(); strings.Contains(args, "--model\n") || strings.Contains(args, "model_reasoning_effort=") || !strings.Contains(args, sessionID) {
 				t.Fatalf("default arguments = %s", args)
+			}
+			resp, err := intake.client.HandleCommand(ctx, CommandRequest{CommandText: "/status", ScopeID: "oc_dm", ChatID: "oc_dm", ActorID: "ou_user", ChatMode: CommandChatMode(LarkChatModeP2P)}, CommandOptions{})
+			if err != nil || resp.Status == nil || resp.Status.Model != "reported-default" || !strings.Contains(resp.Markdown, "reported-default") {
+				t.Fatalf("status = %+v, %v", resp, err)
 			}
 		})
 	}

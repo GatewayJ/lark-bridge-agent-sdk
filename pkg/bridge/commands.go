@@ -42,7 +42,19 @@ type CommandResponseKind string
 
 type CommandLarkCLIStatus string
 
+type CommandModelView struct {
+	Effort        string   `json:"effort,omitempty"`
+	DefaultEffort string   `json:"defaultEffort,omitempty"`
+	Efforts       []string `json:"efforts,omitempty"`
+	Dynamic       bool     `json:"dynamic,omitempty"`
+	Codex         bool     `json:"codex,omitempty"`
+	Selected      string   `json:"selected"`
+	Default       string   `json:"default,omitempty"`
+	Options       []string `json:"options,omitempty"`
+}
+
 type CommandResponse struct {
+	Model     *CommandModelView     `json:"model,omitempty"`
 	Handled   bool                  `json:"handled"`
 	Command   string                `json:"command,omitempty"`
 	Kind      CommandResponseKind   `json:"kind"`
@@ -85,6 +97,7 @@ type CommandStatusView struct {
 	ProfileName         string                     `json:"profileName"`
 	CWD                 string                     `json:"cwd,omitempty"`
 	SessionID           string                     `json:"sessionId,omitempty"`
+	Effort              string                     `json:"effort,omitempty"`
 	Model               string                     `json:"model,omitempty"`
 	EmptySessionText    string                     `json:"emptySessionText,omitempty"`
 	SessionStale        bool                       `json:"sessionStale,omitempty"`
@@ -302,6 +315,7 @@ type CommandAccountValidationResult struct {
 const (
 	CommandResponseNone      CommandResponseKind = "none"
 	CommandResponseMessage   CommandResponseKind = "message"
+	CommandResponseModel     CommandResponseKind = "model"
 	CommandResponseStatus    CommandResponseKind = "status"
 	CommandResponseResume    CommandResponseKind = "resume"
 	CommandResponseStop      CommandResponseKind = "stop"
@@ -547,7 +561,9 @@ func commandServiceWithState(c *Client, state *commandServiceState, opts Command
 			processID = got
 		}
 	}
+	models, _ := c.agent.(commands.ModelProvider)
 	return commands.New(commands.Options{
+		Models:          models,
 		ProfileName:     defaultProfileName(opts.ProfileName),
 		ProfileConfig:   profileConfig,
 		Capability:      c.cap,

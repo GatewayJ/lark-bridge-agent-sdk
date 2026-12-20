@@ -150,7 +150,7 @@ func (r *serverRun) execute(a *Adapter, m *residentServer, opts agentport.AgentR
 		method = "thread/compact/start"
 	} else {
 		a.promptInfo(map[string]any{"runId": opts.RunID, "nativeInstructions": cfg.instructions != "", "instructionBytes": len(prepared.Instructions), "originalInputBytes": prepared.OriginalBytes, "inputBytes": len(prepared.Prompt), "contextBytes": prepared.ContextBytes, "externalizedBytes": prepared.ExternalizedBytes, "resourceFallback": prepareErr != nil})
-		r.translate(map[string]any{"type": "thread.started", "thread_id": t.id})
+
 		input := []map[string]string{{"type": "text", "text": prepared.Prompt}}
 		for _, path := range opts.Images {
 			input = append(input, map[string]string{"type": "localImage", "path": path})
@@ -162,6 +162,19 @@ func (r *serverRun) execute(a *Adapter, m *residentServer, opts agentport.AgentR
 		if model == "" {
 			model = t.config.model
 		}
+		effort := opts.Effort
+		// A resumed thread retains its previous effort when turn/start omits it.
+		if effort == "" && (opts.ThreadID != "" || opts.Model != "") {
+			query, stop := context.WithTimeout(r.ctx, 3*time.Second)
+			catalog, _ := s.listModels(query, true)
+			stop()
+			catalog.ConfiguredEffort = cfg.effort
+			_, effort = catalog.Efforts(model)
+		}
+		if effort != "" {
+			params["effort"] = effort
+		}
+		r.translate(map[string]any{"type": "thread.started", "thread_id": t.id, "model": model})
 		if model != "" {
 			params["model"] = model
 		}

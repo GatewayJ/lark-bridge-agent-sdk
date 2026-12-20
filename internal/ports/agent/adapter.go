@@ -12,6 +12,7 @@ type AgentRunOptions struct {
 	CWD            string                           `json:"cwd,omitempty"`
 	SessionID      string                           `json:"sessionId,omitempty"`
 	ThreadID       string                           `json:"threadId,omitempty"`
+	Effort         string                           `json:"effort,omitempty"`
 	Model          string                           `json:"model,omitempty"`
 	Images         []string                         `json:"images,omitempty"`
 	Sandbox        permissions.CodexSandboxMode     `json:"sandbox,omitempty"`

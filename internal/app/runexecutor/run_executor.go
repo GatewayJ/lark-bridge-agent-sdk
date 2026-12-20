@@ -27,6 +27,7 @@ type SubmitRunInput struct {
 	SessionID     string
 	ThreadID      string
 	Model         string
+	Effort        string
 	Images        []string
 	StopGraceMs   int
 	Nowait        bool
@@ -207,6 +208,7 @@ func (e *Executor) submit(ctx context.Context, input SubmitRunInput, start func(
 		SessionID:      input.SessionID,
 		ThreadID:       input.ThreadID,
 		Model:          input.Model,
+		Effort:         input.Effort,
 		Images:         input.Images,
 		Sandbox:        input.Policy.Sandbox,
 		PermissionMode: input.Policy.PermissionMode,

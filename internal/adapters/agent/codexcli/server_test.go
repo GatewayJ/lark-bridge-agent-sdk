@@ -34,9 +34,9 @@ func TestServerPeer(t *testing.T) {
 			ID     int
 			Method string
 			Params struct {
-				ThreadID, TurnID, Model, CWD, DeveloperInstructions, Sandbox, ApprovalPolicy string
-				SandboxPolicy                                                                struct{ Type string }
-				Input                                                                        []struct{ Text, Type, Path string }
+				ThreadID, TurnID, Model, Effort, CWD, DeveloperInstructions, Sandbox, ApprovalPolicy string
+				SandboxPolicy                                                                        struct{ Type string }
+				Input                                                                                []struct{ Text, Type, Path string }
 			}
 		}
 		if json.Unmarshal(input.Bytes(), &req) != nil {
@@ -58,7 +58,10 @@ func TestServerPeer(t *testing.T) {
 			notify("mcpServer/startupStatus/updated", map[string]any{"error": "optional server failed"})
 		case "initialized":
 		case "model/list":
-			reply(map[string]any{"data": []any{map[string]any{"model": "not-default", "isDefault": false}, map[string]any{"model": "catalog-default", "isDefault": true}}})
+			reply(map[string]any{"data": []any{map[string]any{"model": "not-default", "isDefault": false}, map[string]any{
+				"model": "catalog-default", "isDefault": true, "defaultReasoningEffort": "medium",
+				"supportedReasoningEfforts": []map[string]string{{"reasoningEffort": "medium"}, {"reasoningEffort": "ultra"}},
+			}}})
 		case "config/read":
 			if profile == "no-default" {
 				reply(map[string]any{"config": map[string]string{"developer_instructions": "user-rule"}})
@@ -117,6 +120,9 @@ func TestServerPeer(t *testing.T) {
 				os.Exit(5)
 			}
 			text := p.Input[0].Text
+			if strings.HasPrefix(text, "expect-effort-") && text != "expect-effort-"+p.Effort {
+				os.Exit(21)
+			}
 			if text == "stall" {
 				continue
 			}
@@ -411,5 +417,28 @@ func TestResidentRejectsSandboxOverrides(t *testing.T) {
 	}
 	if len(peerStatus(t, a).Turns) != 0 {
 		t.Fatal("sandbox mismatch dispatched a turn")
+	}
+}
+
+func TestResidentModelPicker(t *testing.T) {
+	for profile, want := range map[string]string{"one": "profile-default", "no-default": "catalog-default"} {
+		a := newTestResident(t, profile)
+		catalog := a.Models(context.Background(), t.TempDir())
+		def, models := catalog.DefaultModel, catalog.Models
+		if def != want || len(models) != 2 || models[0].Model != "not-default" || models[1].Model != "catalog-default" {
+			t.Fatalf("models for %s = %q %v", profile, def, models)
+		}
+	}
+}
+
+func TestResidentEffortReset(t *testing.T) {
+	a := newTestResident(t, "no-default")
+	first := collectEvents(t, runResident(t, a, agentport.AgentRunOptions{Prompt: "expect-effort-ultra", Effort: "ultra"}))
+	if len(first) < 2 || first[0].ThreadID == nil || first[len(first)-1].TerminationReason != agentport.TerminationNormal {
+		t.Fatalf("override: %+v", first)
+	}
+	second := collectEvents(t, runResident(t, a, agentport.AgentRunOptions{Prompt: "expect-effort-medium", ThreadID: *first[0].ThreadID}))
+	if len(second) < 2 || second[len(second)-1].TerminationReason != agentport.TerminationNormal {
+		t.Fatalf("reset: %+v", second)
 	}
 }

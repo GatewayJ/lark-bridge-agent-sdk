@@ -20,6 +20,7 @@ type BuildExecArgsInput struct {
 	Sandbox               SandboxMode
 	ThreadID              string
 	Model                 string
+	Effort                string
 	Images                []string
 	IgnoreUserConfig      bool
 	IgnoreRules           *bool
@@ -39,6 +40,10 @@ func BuildExecArgs(input BuildExecArgsInput) ([]string, error) {
 		"approval_policy=\"never\"",
 		"-c",
 		"shell_environment_policy.inherit=\"all\"",
+	}
+	if input.Effort != "" {
+		value, _ := json.Marshal(input.Effort)
+		globalFlags = append(globalFlags, "-c", "model_reasoning_effort="+string(value))
 	}
 	if input.DeveloperInstructions != nil {
 		value, _ := json.Marshal(*input.DeveloperInstructions)

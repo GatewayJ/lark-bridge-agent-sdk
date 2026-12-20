@@ -247,6 +247,7 @@ func (a *Adapter) Run(ctx context.Context, opts agentport.AgentRunOptions) (agen
 		Sandbox:               sandbox,
 		ThreadID:              opts.ThreadID,
 		Model:                 opts.Model,
+		Effort:                opts.Effort,
 		Images:                opts.Images,
 		IgnoreUserConfig:      a.ignoreUserConfig,
 		IgnoreRules:           &ignoreRules,

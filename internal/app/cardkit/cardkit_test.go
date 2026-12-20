@@ -524,3 +524,25 @@ func checkSelectInitial(t *testing.T, value any, name string, initial string) {
 }
 
 func str(value string) *string { return &value }
+
+func TestModelFormUpdatesEffortsBeforeSubmit(t *testing.T) {
+	card := ModelFormCard(ModelFormOptions{
+		Codex: true, Dynamic: true, Selected: "gpt-5.2", Options: []string{"gpt-5.2"},
+		Effort: "high", Efforts: []string{"low", "high"}, DefaultEffort: "low",
+	})
+	elements := asMap(t, card["body"])["elements"].([]any)
+	checkSelectInitial(t, elements[1], "model", "gpt-5.2")
+	callback := func(element any) map[string]any {
+		t.Helper()
+		behavior := asMap(t, element)["behaviors"].([]any)[0]
+		return asMap(t, asMap(t, behavior)["value"])
+	}
+	if callback(elements[1])["cmd"] != "model.pick" {
+		t.Fatal("missing model selection callback")
+	}
+	fields := asMap(t, elements[2])["elements"].([]any)
+	checkSelectInitial(t, fields[1], "effort", "high")
+	if v := callback(fields[2]); v["cmd"] != "model.submit" || v["arg"] != "gpt-5.2" {
+		t.Fatalf("submit: %+v", v)
+	}
+}

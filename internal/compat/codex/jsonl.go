@@ -142,10 +142,11 @@ func (t *CodexJsonlTranslator) translateThreadStarted(raw map[string]any) []agen
 		return nil
 	}
 	t.threadID = threadID
-	return []agent.AgentEvent{{
-		Type:     agent.EventSystem,
-		ThreadID: stringPtr(threadID),
-	}}
+	event := agent.AgentEvent{Type: agent.EventSystem, ThreadID: stringPtr(threadID)}
+	if model, ok := stringValue(raw["model"]); ok && model != "" {
+		event.Model = stringPtr(model)
+	}
+	return []agent.AgentEvent{event}
 }
 
 func (t *CodexJsonlTranslator) translateItemStarted(raw map[string]any) []agent.AgentEvent {

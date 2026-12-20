@@ -984,3 +984,16 @@ func TestOAPIForwardRetainsAllSiblingsAndMarksIncompleteBranches(t *testing.T) {
 		t.Fatalf("forwarded messages = %s", quote.Content)
 	}
 }
+
+func TestModelPickerOption(t *testing.T) {
+	transport, err := NewOAPITransport(OAPITransportOptions{channel: &fakeOAPIChannel{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := transport.mapCardAction(context.Background(), &channeltypes.CardActionEvent{
+		ChatID: "ou_user", Action: channeltypes.CardActionPayload{Value: map[string]any{"cmd": "model.pick"}, Option: "gpt-5.2"},
+	})
+	if card.ActionValue["arg"] != "gpt-5.2" {
+		t.Fatalf("action = %v", card.ActionValue)
+	}
+}

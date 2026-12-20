@@ -31,22 +31,25 @@ type CatalogIdentity struct {
 
 type CatalogEntry struct {
 	CatalogIdentity
-	Key         string        `json:"key"`
-	Status      CatalogStatus `json:"status"`
-	UpdatedAt   int64         `json:"updatedAt"`
-	SessionID   string        `json:"sessionId,omitempty"`
-	ThreadID    string        `json:"threadId,omitempty"`
-	Model       string        `json:"model,omitempty"`
-	LastSummary string        `json:"lastSummary,omitempty"`
+	Key           string        `json:"key"`
+	Status        CatalogStatus `json:"status"`
+	UpdatedAt     int64         `json:"updatedAt"`
+	SessionID     string        `json:"sessionId,omitempty"`
+	ThreadID      string        `json:"threadId,omitempty"`
+	Model         string        `json:"model,omitempty"`
+	Effort        string        `json:"effort,omitempty"`
+	ReportedModel string        `json:"reportedModel,omitempty"`
+	LastSummary   string        `json:"lastSummary,omitempty"`
 }
 
 type UpsertCatalogInput struct {
 	CatalogIdentity
-	Now         time.Time
-	SessionID   string
-	ThreadID    string
-	FromHistory bool
-	LastSummary string
+	Now           time.Time
+	SessionID     string
+	ThreadID      string
+	ReportedModel string
+	FromHistory   bool
+	LastSummary   string
 }
 
 type ArchiveCatalogInput struct {
@@ -146,20 +149,27 @@ func (c *Catalog) currentLocked(input CatalogIdentity) CatalogEntry {
 }
 
 func (c *Catalog) SetModel(input CatalogIdentity, model string) error {
+	return c.SetModelAndEffort(input, model, "")
+}
+
+func (c *Catalog) SetModelAndEffort(input CatalogIdentity, model, effort string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry := c.currentLocked(input)
-	if entry.Model == model {
+	if entry.Model == model && entry.Effort == effort {
 		return nil
 	}
 	key := SessionCatalogKey(input)
-	if entry.Status == CatalogPending && model == "" {
+	if entry.Status == CatalogPending && model == "" && effort == "" {
 		return c.replaceLocked(key, nil)
 	}
 	if entry.Status == "" {
 		entry = CatalogEntry{CatalogIdentity: input, Key: key, Status: CatalogPending}
 	}
-	entry.Model = model
+	if entry.Model != model {
+		entry.ReportedModel = ""
+	}
+	entry.Model, entry.Effort = model, effort
 	entry.UpdatedAt = c.now().UnixMilli()
 	return c.replaceLocked(key, &entry)
 }
@@ -201,11 +211,13 @@ func (c *Catalog) UpsertActive(input UpsertCatalogInput) (CatalogEntry, error) {
 		SessionID:       input.SessionID,
 		ThreadID:        input.ThreadID,
 		LastSummary:     input.LastSummary,
+		ReportedModel:   input.ReportedModel,
 	}
 	previous := c.currentLocked(input.CatalogIdentity)
 	if (previous.Status == CatalogPending && !input.FromHistory) ||
 		(previous.SessionID == input.SessionID && previous.ThreadID == input.ThreadID) {
 		entry.Model = previous.Model
+		entry.Effort = previous.Effort
 	}
 	if err := c.replaceLocked(entry.Key, &entry); err != nil {
 		return CatalogEntry{}, err
@@ -230,6 +242,8 @@ func (c *Catalog) ArchiveActive(input ArchiveCatalogInput) (bool, error) {
 	}
 	entry.Status = CatalogArchived
 	entry.Model = ""
+	entry.Effort = ""
+	entry.ReportedModel = ""
 	entry.UpdatedAt = now.UnixMilli()
 	if err := c.replaceLocked(key, &entry); err != nil {
 		return false, err

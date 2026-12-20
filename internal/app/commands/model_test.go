@@ -11,6 +11,7 @@ import (
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/access"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/permissions"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/profile"
+	agentport "github.com/GatewayJ/lark-bridge-agent-sdk/internal/ports/agent"
 )
 
 func TestModelCommandFollowsCurrentSession(t *testing.T) {
@@ -123,4 +124,58 @@ func TestModelSurvivesFailedSessionChange(t *testing.T) {
 			}
 		})
 	}
+}
+
+type testModelProvider struct{}
+
+func (testModelProvider) Models(context.Context, string) agentport.ModelCatalog {
+	return agentport.ModelCatalog{DefaultModel: "first", ConfiguredEffort: "ultra", Models: []agentport.ModelInfo{
+		{Model: "first", DefaultReasoningEffort: "medium", SupportedReasoningEfforts: []struct{ ReasoningEffort string }{{"medium"}, {"ultra"}}},
+		{Model: "second", DefaultReasoningEffort: "low", SupportedReasoningEfforts: []struct{ ReasoningEffort string }{{"low"}, {"high"}}},
+	}}
+}
+
+func TestModelEffortSelection(t *testing.T) {
+	cfg, cap, cwd := commandTestConfig(t, profile.AgentCodex, permissions.AccessReadOnly)
+	catalog := appsession.NewCatalog("")
+	service := New(Options{ProfileConfig: cfg, Capability: cap, SessionCatalog: catalog, Models: testModelProvider{}})
+	call := func(text, effort string) Response {
+		t.Helper()
+		req := commandRequest(text, "scope-1", cwd, ChatModeP2P)
+		req.FromCard = strings.HasPrefix(text, "/model ")
+		if effort != "" {
+			req.FormValue = map[string]any{"effort": effort}
+		}
+		resp, err := service.Handle(context.Background(), req)
+		if err != nil || !resp.Handled {
+			t.Fatalf("%s: %+v %v", text, resp, err)
+		}
+		return resp
+	}
+	check := func(model, effort string) {
+		t.Helper()
+		resp := call("/status", "")
+		if resp.Status == nil || resp.Status.Model != model || resp.Status.Effort != effort || !strings.Contains(resp.Markdown, effort) {
+			t.Fatalf("status: %+v", resp)
+		}
+	}
+	check("first", "ultra")
+	call("/model submit default", "medium")
+	check("first", "medium")
+	view := call("/model pick second", "").Model
+	if view == nil || !view.Dynamic || view.DefaultEffort != "low" || strings.Join(view.Efforts, ",") != "low,high" {
+		t.Fatalf("preview: %+v", view)
+	}
+	check("first", "medium")
+	call("/model submit second", "ultra")
+	check("first", "medium")
+	call("/model submit second", "high")
+	check("second", "high")
+	if view := call("/model", "").Model; view == nil || view.Effort != "high" {
+		t.Fatalf("selection: %+v", view)
+	}
+	call("/model submit second", "default")
+	check("second", "low")
+	call("/model submit default", "default")
+	check("first", "ultra")
 }

@@ -130,7 +130,13 @@ and logs `codex.server.native_rules` when the flag was requested.
 
 ## Choose a model for the current conversation
 
-Send `/model` or `/status` to check the current setting. Use `/model <name>`
+Send `/status` to see the session model. If the CLI has not reported a model
+and its default is unavailable, the status shows “CLI 默认模型”.
+Send `/model` to open the dropdown, select a model and confirm.
+For Codex, wait for the reasoning effort menu to refresh after changing models.
+Choose a supported level or keep the default, then confirm. The selection
+applies to this conversation and appears in `/status`.
+You can also use `/model <name>`
 to select a model, such as `/model gpt-5.2` for Codex or `/model sonnet` for
 Claude Code. Send `/model default` to restore the CLI default.
 

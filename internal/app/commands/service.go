@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -46,6 +47,7 @@ type ResponseKind string
 const (
 	ResponseNone      ResponseKind = "none"
 	ResponseMessage   ResponseKind = "message"
+	ResponseModel     ResponseKind = "model"
 	ResponseStatus    ResponseKind = "status"
 	ResponseResume    ResponseKind = "resume"
 	ResponseStop      ResponseKind = "stop"
@@ -235,6 +237,7 @@ type Options struct {
 	SessionCatalog    *appsession.Catalog
 	Workspaces        WorkspaceStore
 	Executor          Executor
+	Models            ModelProvider
 	CodexUsage        func(context.Context) (string, error)
 	CodexHistory      CodexHistoryProvider
 	ClaudeHistory     ClaudeHistoryProvider
@@ -300,7 +303,19 @@ type Request struct {
 	Mentions    []Mention
 }
 
+type ModelView struct {
+	Effort        string   `json:"effort,omitempty"`
+	DefaultEffort string   `json:"defaultEffort,omitempty"`
+	Efforts       []string `json:"efforts,omitempty"`
+	Dynamic       bool     `json:"dynamic,omitempty"`
+	Codex         bool     `json:"codex,omitempty"`
+	Selected      string   `json:"selected"`
+	Default       string   `json:"default,omitempty"`
+	Options       []string `json:"options,omitempty"`
+}
+
 type Response struct {
+	Model     *ModelView     `json:"model,omitempty"`
 	Handled   bool           `json:"handled"`
 	Command   string         `json:"command,omitempty"`
 	Kind      ResponseKind   `json:"kind"`
@@ -343,6 +358,7 @@ type StatusView struct {
 	ProfileName         string                          `json:"profileName"`
 	CWD                 string                          `json:"cwd,omitempty"`
 	SessionID           string                          `json:"sessionId,omitempty"`
+	Effort              string                          `json:"effort,omitempty"`
 	Model               string                          `json:"model,omitempty"`
 	EmptySessionText    string                          `json:"emptySessionText,omitempty"`
 	SessionStale        bool                            `json:"sessionStale,omitempty"`
@@ -582,7 +598,7 @@ func (s *Service) Handle(ctx context.Context, req Request) (Response, error) {
 	case "/compact":
 		return s.handleCompact(ctx, req)
 	case "/model":
-		return s.handleModel(req)
+		return s.handleModel(ctx, req)
 	case "/new", "/reset":
 		return s.handleNew(ctx, req)
 	case "/cd":
@@ -1141,7 +1157,7 @@ func (s *Service) handleStatus(ctx context.Context, req Request) (Response, erro
 		ProfileName:         s.opts.ProfileName,
 		CWD:                 cwd,
 		SessionID:           sessionID,
-		Model:               current.Model,
+		Model:               cmp.Or(current.Model, current.ReportedModel),
 		EmptySessionText:    emptySession,
 		SessionStale:        sessionStale,
 		AgentName:           s.opts.AgentName,
@@ -1156,6 +1172,11 @@ func (s *Service) handleStatus(ctx context.Context, req Request) (Response, erro
 		ChatMode:            req.ChatMode,
 	}
 	if isCodex {
+		view := s.modelPicker(ctx, cwd, current)
+		if status.Model == "" {
+			status.Model = cmp.Or(current.ReportedModel, view.Default)
+		}
+		status.Effort = cmp.Or(current.Effort, view.DefaultEffort, "CLI 默认")
 		status.CodexUsage = "暂时无法获取"
 		if s.opts.CodexUsage != nil {
 			if usage, err := s.opts.CodexUsage(ctx); err == nil && usage != "" {
@@ -2949,6 +2970,9 @@ func statusMarkdown(status *StatusView) string {
 		strings.Join(status.ActiveCommentScopes, ","),
 		status.OwnerState,
 	)
+	if status.Effort != "" {
+		result += "\n**推理级别** " + status.Effort
+	}
 	if status.CodexUsage != "" {
 		result += "\n**Codex usage**\n" + status.CodexUsage
 	}
