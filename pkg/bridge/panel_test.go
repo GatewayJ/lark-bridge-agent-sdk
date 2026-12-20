@@ -42,9 +42,20 @@ func panelCallback(t *testing.T, card map[string]any, cmd string) map[string]any
 	return got
 }
 
+type panelProcessList struct{}
+
+func (panelProcessList) ListProcesses() []CommandProcessEntry {
+	out := make([]CommandProcessEntry, 12)
+	for n := range out {
+		out[n] = CommandProcessEntry{ID: fmt.Sprintf("p%d", n), PID: n + 1}
+	}
+	return out
+}
+
 func TestManagedPanelNavigationAndAccess(t *testing.T) {
 	ctx := context.Background()
 	path := writeManagedRuntimeConfig(t, nil, true)
+	updateManagedRuntimeProfile(t, path, func(p *ConfigProfile) { p.Codex.BinaryPath = "missing-test-cli" })
 	updateManagedRuntimeAccess(t, path, func(a *ConfigProfileAccess) {
 		a.Admins = []string{"ou_admin"}
 		a.AllowedUsers = []string{"ou_admin"}
@@ -57,7 +68,7 @@ func TestManagedPanelNavigationAndAccess(t *testing.T) {
 	transport := NewFakeLarkTransport(LarkBotIdentity{})
 	intake := newManagedLarkIntake(managedLarkIntakeOptions{
 		Client: client, Transport: transport, Managed: LarkManagedOptions{CardActionSettle: time.Millisecond,
-			CommandOptions: CommandOptions{ProfileName: "codex", ConfigPath: path}},
+			CommandOptions: CommandOptions{ProfileName: "codex", ConfigPath: path, Processes: panelProcessList{}}},
 	})
 	defer intake.Close()
 	open := func(cmd string, n int) map[string]any {
@@ -96,34 +107,62 @@ func TestManagedPanelNavigationAndAccess(t *testing.T) {
 		}
 		return update.Card
 	}
-	for _, link := range []struct{ cmd, child string }{
-		{"model", "model.submit"}, {"panel.timeout", "panel.timeoutSave"}, {"config.form", "config.submit"}, {"account", "account.change"},
-		{"panel.services", "reconnect.--wait"}, {"panel.comments", "panel.comments"},
-	} {
-		page := navigate(home, link.cmd, nil)
-		panelCallback(t, page, link.child)
-		home = navigate(page, "config", nil)
-		panelCallback(t, home, "panel.access")
+	for _, cmd := range []string{"new", "compact", "panel.stop", "model.submit", "panel.timeoutSave", "config.submit", "panel.save", "panel.grant", "config"} {
+		panelCallback(t, home, cmd)
 	}
-	workspace := navigate(home, "panel.workspaces", nil)
-	workspace = navigate(workspace, "panel.save", map[string]any{"name": "project"})
-	panelCallback(t, workspace, "panel.use")
-	home = navigate(workspace, "config", nil)
-	access := navigate(home, "panel.access", nil)
+	// Exercise an on-demand section using the callback actually emitted on the row.
+	var services map[string]any
+	for _, node := range home["body"].(map[string]any)["elements"].([]any) {
+		row := node.(map[string]any)
+		if row["tag"] == "button" && strings.Contains(mustBridgeCardJSON(t, row), "服务管理") {
+			services = row
+		}
+	}
+	if services == nil {
+		t.Fatal("expected deferred service controls in the large panel")
+	}
+	home = navigate(services, "config", nil)
+	panelCallback(t, home, "panel.exit")
+	panelCallback(t, home, "reconnect.--wait")
+	home = navigate(home, "config", nil)
+	home = navigate(home, "panel.timeoutSave", map[string]any{"timeout_mode": "custom", "minutes": "9"})
+	if !strings.Contains(mustBridgeCardJSON(t, home), "9 分钟") {
+		t.Fatal("missing timeout summary")
+	}
+	home = navigate(home, "model.submit", map[string]any{"model": "gpt-5", "effort": "high"})
+	if !strings.Contains(mustBridgeCardJSON(t, home), "gpt-5 · high") {
+		t.Fatal("missing model summary")
+	}
+	home = navigate(home, "config.submit", map[string]any{"message_reply": "text", "cot_messages": "brief"})
+	if !strings.Contains(mustBridgeCardJSON(t, home), "纯文本 · 简略") {
+		t.Fatal("missing message summary")
+	}
+	home = navigate(home, "config.submit", map[string]any{"max_concurrent_runs": "8", "run_idle_timeout_minutes": "17"})
+	raw := mustBridgeCardJSON(t, home)
+	if !strings.Contains(raw, "纯文本 · 简略") || !strings.Contains(raw, "并发 8 · 默认超时17 分钟") {
+		t.Fatal("independent settings were lost")
+	}
+	home = navigate(home, "config.submit", map[string]any{"max_concurrent_runs": "-1"})
+	if raw := mustBridgeCardJSON(t, home); !strings.Contains(raw, "1 至 50 之间的整数") || !strings.Contains(raw, "并发 8 · 默认超时17 分钟") {
+		t.Fatal("invalid number accepted")
+	}
+	home = navigate(home, "panel.save", map[string]any{"name": "project"})
+	panelCallback(t, home, "panel.use")
+	access := home
 	access = navigate(access, "panel.grant", map[string]any{"role": "user", "person": "ou_member"})
 	if !strings.Contains(mustBridgeCardJSON(t, access), "ou_member") {
 		t.Fatal("access card did not refresh")
 	}
 	updateManagedRuntimeAccess(t, path, func(a *ConfigProfileAccess) { a.Admins = nil })
-	click(access, "panel.revoke", map[string]any{"role": "user", "person": "ou_member"})
-	if got := waitBridgeSentMessages(t, transport, 1)[0].Content.Markdown; !strings.Contains(got, "管理员") {
+	denied := navigate(access, "panel.revoke", map[string]any{"role": "user", "person": "ou_member"})
+	if got := mustBridgeCardJSON(t, denied); !strings.Contains(got, "管理员") {
 		t.Fatalf("stale admin card: %s", got)
 	}
 	snapshot, err := LoadConfig(path, ConfigLoadOptions{Profile: "codex", AgentKind: ConfigAgentCodex})
 	if err != nil || !containsString(snapshot.Root.Profiles["codex"].Access.AllowedUsers, "ou_member") {
 		t.Fatalf("unexpected access change: %v", err)
 	}
-	if strings.Contains(mustBridgeCardJSON(t, open("/config", 3)), "panel.access") {
+	if strings.Contains(mustBridgeCardJSON(t, open("/config", 3)), "panel.grant") {
 		t.Fatal("admin controls still visible")
 	}
 }
@@ -158,7 +197,7 @@ func TestPanelAccessBoundaries(t *testing.T) {
 		return r
 	}
 	for _, step := range []struct{ cmd, args, button string }{
-		{"config", "", "panel.access"}, {"panel", "access", "panel.addGroup"}, {"panel", "addGroup", "panel.removeGroup"}, {"panel", "access", "panel.removeGroup"}, {"panel", "removeGroup", "panel.addGroup"},
+		{"panel", "access", "panel.addGroup"}, {"panel", "addGroup", "panel.removeGroup"}, {"panel", "access", "panel.removeGroup"}, {"panel", "removeGroup", "panel.addGroup"},
 	} {
 		r := call(step.cmd, step.args)
 		card := i.commandResponseCard(ctx, r)
@@ -185,5 +224,52 @@ func TestPanelAccessBoundaries(t *testing.T) {
 		if r := call(step[0], step[1]); r.Access != nil || !strings.Contains(r.Markdown, "ConfigPath") {
 			t.Fatalf("read-only action %v: %+v", step, r)
 		}
+	}
+}
+
+func TestDashboardCardFailureSendsText(t *testing.T) {
+	c, err := NewCodexClient(CodexClientOptions{Binary: "missing-test-cli", DefaultWorkingDir: t.TempDir(), AllowedUsers: []string{"ou_user"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.ReleaseCommandState()
+	tr := &bridgeFailFirstSendTransport{bridgeScopeTransport: &bridgeScopeTransport{FakeLarkTransport: NewFakeLarkTransport(LarkBotIdentity{})}, failSendCount: 1}
+	i := newManagedLarkIntake(managedLarkIntakeOptions{Client: c, Transport: tr})
+	defer i.Close()
+	err = i.HandleLarkEvent(context.Background(), LarkNormalizedEvent{Kind: LarkEventMessage, Scope: LarkIntakeScope{Key: "oc_dm", ChatMode: LarkChatModeP2P}, Message: &LarkMessageInput{MessageID: "om_config", ChatID: "oc_dm", ChatType: LarkChatTypeP2P, Sender: LarkActor{OpenID: "ou_user"}, Content: "/config"}})
+	if err == nil {
+		t.Fatal("card error not reported")
+	}
+	got := waitBridgeSentMessages(t, tr.FakeLarkTransport, 1)
+	if len(got) != 1 || !strings.Contains(got[0].Content.Markdown, "/status") {
+		t.Fatalf("missing fallback: %+v", got)
+	}
+}
+
+func TestDashboardActionsOrderedAndDeduplicated(t *testing.T) {
+	var q dashboardActions
+	push := func(id, event string, want bool) {
+		t.Helper()
+		start, full := q.enqueue(dashboardAction{input: CardActionDispatchInput{MessageID: id, EventID: event}})
+		if start != want || full {
+			t.Fatalf("start=%v full=%v", start, full)
+		}
+	}
+	push("a", "one", true)
+	push("a", "one", false)
+	push("a", "two", false)
+	push("b", "three", true)
+	for _, event := range []string{"one", "two"} {
+		if job, ok := q.pop("a"); !ok || job.input.EventID != event {
+			t.Fatal("out of order")
+		}
+	}
+	if _, ok := q.pop("a"); ok {
+		t.Fatal("duplicate event queued")
+	}
+	push("a", "one", false)
+	push("a", "four", true)
+	if job, ok := q.pop("b"); !ok || job.input.EventID != "three" {
+		t.Fatal("independent card blocked")
 	}
 }

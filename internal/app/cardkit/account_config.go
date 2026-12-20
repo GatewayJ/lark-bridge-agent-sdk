@@ -82,6 +82,10 @@ func AccountCurrentCard(info CurrentInfo) JSONCard {
 }
 
 func AccountFormCard(opts AccountFormOptions) JSONCard {
+	return card2("更换凭据", accountFields(opts, false))
+}
+
+func accountFields(opts AccountFormOptions, inline bool) []any {
 	initialTenant := opts.InitialTenant
 	if initialTenant == "" {
 		initialTenant = TenantFeishu
@@ -102,6 +106,13 @@ func AccountFormCard(opts AccountFormOptions) JSONCard {
 		appIDInput["default_value"] = opts.PrefillAppID
 	}
 
+	actions := columnSet([]any{
+		buttonColumn(callbackButton("提交", "primary", map[string]any{"cmd": "account.submit"}, "submit_btn", true)),
+		buttonColumn(callbackButton("取消", "", map[string]any{"cmd": "account.cancel"}, "cancel_btn", false)),
+	})
+	if inline {
+		actions = confirmAction(callbackButton("切换应用账号", "primary", map[string]any{"cmd": "account.submit"}, "account_submit", true), "切换应用账号后将重新连接服务。确认继续？")
+	}
 	bodyElements = append(bodyElements, map[string]any{
 		"tag":  "form",
 		"name": "account_form",
@@ -124,14 +135,11 @@ func AccountFormCard(opts AccountFormOptions) JSONCard {
 					option("Lark (海外)", "lark"),
 				},
 			},
-			columnSet([]any{
-				buttonColumn(callbackButton("提交", "primary", map[string]any{"cmd": "account.submit"}, "submit_btn", true)),
-				buttonColumn(callbackButton("取消", "", map[string]any{"cmd": "account.cancel"}, "cancel_btn", false)),
-			}),
+			actions,
 		},
 	})
 
-	return card2("更换凭据", bodyElements)
+	return bodyElements
 }
 
 func AccountValidatingCard() JSONCard {
@@ -177,59 +185,78 @@ func ConfigFormCard(opts ConfigFormOptions) JSONCard {
 		markdown(fmt.Sprintf("**管理员**（共 %d 人）\n%s", len(opts.Admins), atMentionLine(opts.Admins))),
 	}
 
+	fields := append(directoryFields(opts), replyFields(opts)...)
+	fields = append(fields, limitFields(opts)...)
+	fields = append(fields, mentionFields(opts)...)
+	fields = append(fields, identityFields(opts)...)
+	fields = append(fields, hr(), collapsedAccessPanel("🔒 **访问控制**（点击展开）", accessElements), columnSet([]any{
+		buttonColumn(callbackButton("提交", "primary", map[string]any{"cmd": "config.submit"}, "submit_btn", true)),
+		buttonColumn(callbackButton("取消", "", map[string]any{"cmd": "config.cancel"}, "cancel_btn", false)),
+	}))
+	return card2("偏好设置", []any{markdown("**消息与运行设置**\n保存后应用到当前机器人的所有会话。"), hr(), panelForm("config", fields...)})
+}
+
+func messageFields(opts ConfigFormOptions) []any {
+	return append(replyFields(opts), mentionFields(opts)...)
+}
+func replyFields(opts ConfigFormOptions) []any {
 	messageReply := opts.MessageReply
-	if messageReply == MessageReplyCard {
+	if messageReply == MessageReplyCard || messageReply == "" {
 		messageReply = MessageReplyMarkdown
 	}
-
-	return card2("偏好设置", []any{
-		markdown("**消息与运行设置**\n保存后应用到当前机器人的所有会话。"),
-		hr(),
-		map[string]any{
-			"tag":  "form",
-			"name": "config_form",
-			"elements": []any{
-				markdown("**默认工作目录**\n填写已存在的绝对路径或 ~/目录。单独设置过目录的会话继续使用原目录。"),
-				textInput("default_workspace", opts.DefaultWorkspace, "/path/to/project"),
-				markdown("**消息回复方式**\n纯文本在任务结束后发送，消息卡片会随进度更新。"),
-				selectStatic("message_reply", string(messageReply), []any{
-					option("纯文本", "text"),
-					option("消息卡片(默认)", "markdown"),
-				}),
-				markdown("**显示工具调用**"),
-				selectStatic("show_tool_calls", showHide(opts.ShowToolCalls), []any{
-					option("显示(默认)", "show"),
-					option("隐藏", "hide"),
-				}),
-				markdown("**过程消息**\n简略模式显示进度和工具摘要，详细模式还会显示参数和输出摘要。"),
-				selectStatic("cot_messages", string(opts.CotMessages), []any{
-					option("关闭", "off"),
-					option("简略", "brief"),
-					option("详细", "detailed"),
-				}),
-				markdown("**同时运行的任务数（1 至 50）**\n超过上限的任务按顺序排队。"),
-				textInput("max_concurrent_runs", fmt.Sprint(opts.MaxConcurrentRuns), "10"),
-				markdown("**默认超时（分钟）**\n填写 1 至 120，填 0 关闭。可以在面板首页单独设置会话超时。"),
-				textInput("run_idle_timeout_minutes", fmt.Sprint(opts.RunIdleTimeoutMinutes), "0"),
-				markdown("**群聊中是否需要 @ 机器人**\n选择“否”后，机器人会处理群内每条消息。"),
-				selectStatic("require_mention_in_group", yesNoCN(opts.RequireMentionInGroup), []any{
-					option("是(默认)", "yes"),
-					option("否", "no"),
-				}),
-				markdown("\n**lark-cli 身份策略**\n_只允许应用身份:使用 bot/app 能力,不访问个人资源_\n_允许用户身份:保留应用身份,并允许已授权用户访问个人日历、邮箱、云盘等资源_"),
-				selectStatic("lark_cli_identity", string(opts.LarkCLIIdentity), []any{
-					option("只允许应用身份", "bot-only"),
-					option("允许用户身份", "user-default"),
-				}),
-				hr(),
-				collapsedAccessPanel("🔒 **访问控制**（点击展开）", accessElements),
-				columnSet([]any{
-					buttonColumn(callbackButton("提交", "primary", map[string]any{"cmd": "config.submit"}, "submit_btn", true)),
-					buttonColumn(callbackButton("取消", "", map[string]any{"cmd": "config.cancel"}, "cancel_btn", false)),
-				}),
-			},
-		},
-	})
+	return []any{
+		markdown("**消息回复方式**\n纯文本在任务结束后发送，消息卡片会随进度更新。"),
+		selectStatic("message_reply", string(messageReply), []any{
+			option("纯文本", "text"),
+			option("消息卡片(默认)", "markdown"),
+		}),
+		markdown("**显示工具调用**"),
+		selectStatic("show_tool_calls", showHide(opts.ShowToolCalls), []any{
+			option("显示(默认)", "show"),
+			option("隐藏", "hide"),
+		}),
+		markdown("**过程消息**\n简略模式显示进度和工具摘要，详细模式还会显示参数和输出摘要。"),
+		selectStatic("cot_messages", string(opts.CotMessages), []any{
+			option("关闭", "off"),
+			option("简略", "brief"),
+			option("详细", "detailed"),
+		}),
+	}
+}
+func mentionFields(opts ConfigFormOptions) []any {
+	return []any{
+		markdown("**群聊中是否需要 @ 机器人**\n选择“否”后，机器人会处理群内每条消息。"),
+		selectStatic("require_mention_in_group", yesNoCN(opts.RequireMentionInGroup), []any{
+			option("是(默认)", "yes"),
+			option("否", "no"),
+		}),
+	}
+}
+func runtimeFields(opts ConfigFormOptions) []any {
+	return append(append(directoryFields(opts), limitFields(opts)...), identityFields(opts)...)
+}
+func directoryFields(opts ConfigFormOptions) []any {
+	return []any{
+		markdown("**默认工作目录**\n填写已存在的绝对路径或 ~/目录。单独设置过目录的会话继续使用原目录。"),
+		textInput("default_workspace", opts.DefaultWorkspace, "/path/to/project"),
+	}
+}
+func limitFields(opts ConfigFormOptions) []any {
+	return []any{
+		markdown("**同时运行的任务数（1 至 50）**\n超过上限的任务按顺序排队。"),
+		textInput("max_concurrent_runs", fmt.Sprint(opts.MaxConcurrentRuns), "10"),
+		markdown("**默认超时（分钟）**\n填写 1 至 120，填 0 关闭。可以在面板首页单独设置会话超时。"),
+		textInput("run_idle_timeout_minutes", fmt.Sprint(opts.RunIdleTimeoutMinutes), "0"),
+	}
+}
+func identityFields(opts ConfigFormOptions) []any {
+	return []any{
+		markdown("\n**lark-cli 身份策略**\n_只允许应用身份:使用 bot/app 能力,不访问个人资源_\n_允许用户身份:保留应用身份,并允许已授权用户访问个人日历、邮箱、云盘等资源_"),
+		selectStatic("lark_cli_identity", string(opts.LarkCLIIdentity), []any{
+			option("只允许应用身份", "bot-only"),
+			option("允许用户身份", "user-default"),
+		}),
+	}
 }
 
 func ConfigSavedCard(opts ConfigFormOptions) JSONCard {

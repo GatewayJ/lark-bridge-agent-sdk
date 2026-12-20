@@ -70,7 +70,7 @@ func (c *Client) codexHistoryProvider(cfg profile.Config) *codexhistory.Provider
 	current, requested := c.profile.Codex, cfg.Codex
 	if adapter, ok := c.agent.(*codexcli.Adapter); ok && requested != nil && current != nil &&
 		current.BinaryPath == requested.BinaryPath && current.CodexHome == requested.CodexHome &&
-		current.InheritCodexHome == requested.InheritCodexHome {
+		current.InheritCodexHome == requested.InheritCodexHome && current.HTTPSProxy == requested.HTTPSProxy {
 		opts.Call = adapter.HistoryCall()
 	}
 	return codexhistory.New(opts)
@@ -87,6 +87,7 @@ func (c *Client) codexHistoryListOptions(options CodexHistoryOptions, profileCon
 	}
 	if cfg != nil {
 		listOptions.Binary = cfg.BinaryPath
+		listOptions.HTTPSProxy = cfg.HTTPSProxy
 		listOptions.CodexHome = cfg.CodexHome
 		inherit := cfg.InheritCodexHome
 		listOptions.InheritCodexHome = &inherit

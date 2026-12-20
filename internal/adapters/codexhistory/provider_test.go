@@ -520,3 +520,11 @@ func envMap(env []string) map[string]string {
 	}
 	return out
 }
+
+func TestHistoryHTTPSProxyWithExplicitHome(t *testing.T) {
+	opts := ListOptions{HTTPSProxy: "http://127.0.0.1:8888", CodexHome: t.TempDir()}
+	env := envOverrides(opts)
+	if env["HTTPS_PROXY"] != opts.HTTPSProxy || env["CODEX_HOME"] != opts.CodexHome {
+		t.Fatal("missing history environment")
+	}
+}

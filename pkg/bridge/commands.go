@@ -58,6 +58,7 @@ type CommandPanelView = panel.View
 type CommandPanelChoice = panel.Choice
 
 type CommandResponse struct {
+	applied   bool
 	Panel     *CommandPanelView     `json:"panel,omitempty"`
 	Model     *CommandModelView     `json:"model,omitempty"`
 	Handled   bool                  `json:"handled"`
@@ -529,6 +530,9 @@ var bridgeCommandServices sync.Map
 
 func commandServiceStateForClient(c *Client) *commandServiceState {
 	key := commandServiceKey{client: c}
+	if value, ok := bridgeCommandServices.Load(key); ok {
+		return value.(*commandServiceState)
+	}
 	value, _ := bridgeCommandServices.LoadOrStore(key, newCommandServiceState())
 	return value.(*commandServiceState)
 }
@@ -570,6 +574,7 @@ func commandServiceWithState(c *Client, state *commandServiceState, opts Command
 	models, _ := c.agent.(commands.ModelProvider)
 	return commands.New(commands.Options{
 		Models:          models,
+		Queries:         state.queries,
 		ProfileName:     defaultProfileName(opts.ProfileName),
 		ProfileConfig:   profileConfig,
 		Capability:      c.cap,
@@ -676,12 +681,14 @@ type commandServiceKey struct {
 }
 
 type commandServiceState struct {
+	queries    *commands.QueryCache
 	resume     *commands.ResumeStore
 	workspaces *commandMemoryWorkspaceStore
 }
 
 func newCommandServiceState() *commandServiceState {
 	return &commandServiceState{
+		queries:    &commands.QueryCache{},
 		resume:     commands.NewResumeStore(nil),
 		workspaces: newCommandMemoryWorkspaceStore(),
 	}
@@ -856,6 +863,7 @@ func toInternalRuntimeControls(input RuntimeControls) access.RuntimeControls {
 
 func fromInternalCommandResponse(response commands.Response) CommandResponse {
 	out, _ := convertBridgeJSON[CommandResponse](response)
+	out.applied = response.Applied
 	return out
 }
 

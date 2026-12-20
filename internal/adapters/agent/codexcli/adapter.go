@@ -34,6 +34,7 @@ type Options struct {
 	Binary                string
 	ProfileStateDir       string
 	PromptContextMaxBytes int
+	HTTPSProxy            string
 	CodexHome             string
 	InheritCodexHome      *bool
 	IgnoreUserConfig      bool
@@ -80,6 +81,9 @@ func New(opts Options) *Adapter {
 		env[key] = value
 	}
 
+	if opts.HTTPSProxy != "" {
+		env["HTTPS_PROXY"] = opts.HTTPSProxy
+	}
 	sandbox := opts.Sandbox
 	if sandbox == "" {
 		sandbox = permissions.CodexSandboxDangerFullAccess

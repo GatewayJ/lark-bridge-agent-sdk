@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+
+	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/profile"
 )
 
 func SaveRoot(path string, root RootConfig) error {
@@ -19,6 +21,13 @@ func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 }
 
 func FormatRootConfig(root RootConfig) ([]byte, error) {
+	for _, cfg := range root.Profiles {
+		if cfg.Codex != nil {
+			if err := profile.ValidateHTTPSProxy(cfg.Codex.HTTPSProxy); err != nil {
+				return nil, err
+			}
+		}
+	}
 	data, err := json.MarshalIndent(serializeRootConfig(root), "", "  ")
 	if err != nil {
 		return nil, err

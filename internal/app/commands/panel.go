@@ -31,8 +31,8 @@ func groupAdminCommand(cmd, args string) bool {
 
 var openIDPattern = regexp.MustCompile(`^ou_[a-zA-Z0-9_-]+$`)
 
-func (s *Service) panelHome(req Request) Response {
-	view := &panel.View{
+func (s *Service) panelPermissions(req Request) panel.View {
+	return panel.View{
 		Page:          "home",
 		Admin:         s.canAdmin(req),
 		Group:         req.ChatMode != ChatModeP2P,
@@ -40,6 +40,9 @@ func (s *Service) panelHome(req Request) Response {
 		CanCreateChat: s.opts.ChatCreator != nil,
 		Profile:       s.opts.ProfileName,
 	}
+}
+func (s *Service) panelHome(req Request) Response {
+	view := s.panelPermissions(req)
 	help := &HelpView{Commands: []HelpCommand{
 		{Command: "/config", Description: "打开操作面板", Supported: true},
 		{Command: "/status", Description: "查看当前状态", Supported: true},
@@ -49,7 +52,7 @@ func (s *Service) panelHome(req Request) Response {
 	for _, item := range help.Commands {
 		lines = append(lines, fmt.Sprintf("`%s` %s", item.Command, item.Description))
 	}
-	return Response{Handled: true, Command: req.Command, Kind: ResponseHelp, Help: help, Panel: view, Markdown: strings.Join(lines, "\n")}
+	return Response{Handled: true, Command: req.Command, Kind: ResponseHelp, Help: help, Panel: &view, Markdown: strings.Join(lines, "\n")}
 }
 
 // Panel actions translate form fields into the same validated commands as text input.
@@ -80,6 +83,12 @@ func (s *Service) handlePanel(ctx context.Context, req Request) (Response, error
 		return Response{Handled: true, Command: "/config", Kind: ResponsePanel, Panel: view}, nil
 	}
 	switch action {
+	case "resume":
+		token := field("session")
+		if view.Group || token == "" || len(strings.Fields(token)) != 1 {
+			return invalid("请在私聊中选择有效的历史会话。")
+		}
+		return run("/resume", "use "+token)
 	case "timeout":
 		state, err := run("/timeout", "")
 		if err != nil {
@@ -88,7 +97,7 @@ func (s *Service) handlePanel(ctx context.Context, req Request) (Response, error
 		view.Minutes, view.GlobalMinutes = state.Timeout.ValueMinutes, state.Timeout.GlobalMinutes
 		return show()
 	case "timeoutSave":
-		value := panelTimeout(req.FormValue)
+		value := panelTimeout(req.FormValue, "")
 		if value == "" {
 			return invalid("请选择超时模式，自定义时长需要填写 1 至 120 之间的整数。")
 		}
@@ -177,7 +186,7 @@ func (s *Service) handlePanel(ctx context.Context, req Request) (Response, error
 		if action == "commentStop" {
 			return run("/stop", target)
 		}
-		value := panelTimeout(req.FormValue)
+		value := panelTimeout(req.FormValue, "comment_")
 		if value == "" {
 			return invalid("请选择超时模式，自定义时长需要填写 1 至 120 之间的整数。")
 		}
@@ -243,13 +252,16 @@ func (s *Service) adminPanel(req Request, page string) *panel.View {
 	return view
 }
 
-func panelTimeout(values map[string]any) string {
-	mode, _ := values["timeout_mode"].(string)
+func panelTimeout(values map[string]any, prefix string) string {
+	if _, ok := values[prefix+"timeout_mode"]; !ok {
+		prefix = ""
+	}
+	mode, _ := values[prefix+"timeout_mode"].(string)
 	switch mode {
 	case "off", "default":
 		return mode
 	case "custom":
-		minutes, err := strconv.Atoi(strings.TrimSpace(formString(values, "minutes")))
+		minutes, err := strconv.Atoi(strings.TrimSpace(formString(values, prefix+"minutes")))
 		if err == nil && minutes >= 1 && minutes <= 120 {
 			return strconv.Itoa(minutes)
 		}

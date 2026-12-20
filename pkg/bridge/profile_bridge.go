@@ -332,6 +332,7 @@ func profileBridgeClient(cfg configstore.RuntimeConfig, paths apppaths.Paths, la
 			AllowedChats:          cfg.Access.AllowedChats,
 			Admins:                cfg.Access.Admins,
 			RequireMention:        &requireMention,
+			HTTPSProxy:            codex.HTTPSProxy,
 			CodexHome:             codex.CodexHome,
 			InheritCodexHome:      &inheritCodexHome,
 			IgnoreUserConfig:      codex.IgnoreUserConfig,

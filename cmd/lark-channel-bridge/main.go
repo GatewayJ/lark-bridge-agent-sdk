@@ -3045,6 +3045,7 @@ func buildStartClient(cfg configstore.RuntimeConfig, paths apppaths.Paths, larkE
 			AllowedChats:          cfg.Access.AllowedChats,
 			Admins:                cfg.Access.Admins,
 			RequireMention:        &requireMention,
+			HTTPSProxy:            codex.HTTPSProxy,
 			CodexHome:             codex.CodexHome,
 			InheritCodexHome:      &inheritCodexHome,
 			IgnoreUserConfig:      codex.IgnoreUserConfig,

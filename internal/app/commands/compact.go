@@ -74,7 +74,7 @@ func (s *Service) handleCompact(ctx context.Context, req Request) (Response, err
 		switch event.Type {
 		case agentport.EventDone:
 			if event.TerminationReason == agentport.TerminationNormal {
-				return message(req.Command, "当前会话已完成压缩，会话 ID 保持不变，可以继续发送消息。"), nil
+				return appliedMessage(req.Command, "当前会话已完成压缩，会话 ID 保持不变，可以继续发送消息。"), nil
 			}
 			return message(req.Command, "会话压缩已中断，请重新发送 `/compact`。"), nil
 		case agentport.EventError:

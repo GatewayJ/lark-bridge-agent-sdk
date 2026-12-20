@@ -130,3 +130,37 @@ func TestAdminPanelActions(t *testing.T) {
 		t.Fatal("wrong comment target")
 	}
 }
+
+func TestDashboardResumeAndSharedStatus(t *testing.T) {
+	cfg, cap, cwd := commandTestConfig(t, profile.AgentCodex, permissions.AccessFull)
+	usageCalls, historyCalls := 0, 0
+	s := New(Options{ProfileConfig: cfg, Capability: cap, SessionCatalog: appsession.NewCatalog(""), Sessions: appsession.NewStore(""),
+		CodexUsage: func(context.Context) (string, error) { usageCalls++; return "quota", nil },
+		CodexHistory: CodexHistoryProviderFunc(func(context.Context, CodexHistoryQuery) ([]CodexThreadHistoryEntry, error) {
+			historyCalls++
+			return []CodexThreadHistoryEntry{{ThreadID: "thread-2", Preview: "Project"}}, nil
+		})})
+	ctx := context.Background()
+	req := commandRequest("/config", "scope-1", cwd, ChatModeP2P)
+	d, err := s.Dashboard(ctx, req)
+	if err != nil || d.History == nil || len(d.History.Entries) != 1 || d.Status.CodexUsage != "quota" {
+		t.Fatalf("dashboard: %+v %v", d, err)
+	}
+	req.FromCard = true
+	req.CommandText = "/panel resume"
+	req.FormValue = map[string]any{"session": d.History.Entries[0].Token}
+	r, err := s.Handle(ctx, req)
+	if err != nil || r.Resume == nil || !r.Resume.Applied {
+		t.Fatalf("resume: %+v %v", r, err)
+	}
+	req.CommandText = "/status"
+	r, err = s.Handle(ctx, req)
+	if err != nil || r.Status.SessionID != "thread-2" || r.Status.CodexUsage != d.Status.CodexUsage {
+		t.Fatalf("status: %+v %v", r, err)
+	}
+	req.ChatMode = ChatModeGroup
+	d, err = s.Dashboard(ctx, req)
+	if err != nil || d.History != nil || d.Config != nil || usageCalls != 2 || historyCalls != 1 {
+		t.Fatalf("unexpected private queries: %d %d %v", usageCalls, historyCalls, err)
+	}
+}

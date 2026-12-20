@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	appsession "github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/session"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/capability"
@@ -83,7 +82,7 @@ func (s *Service) handleModel(ctx context.Context, req Request) (Response, error
 	if s.opts.Capability.AgentID == capability.IDCodex {
 		reply += "推理级别为 " + cmp.Or(effort, "跟随默认") + "。"
 	}
-	return message(req.Command, reply), nil
+	return appliedMessage(req.Command, reply), nil
 }
 
 func modelResponse(command string, view *ModelView) Response {
@@ -104,13 +103,12 @@ type ModelProvider interface {
 }
 
 func (s *Service) modelPicker(ctx context.Context, cwd string, current appsession.CatalogEntry) *ModelView {
+	catalog, _ := s.modelCatalog(ctx, cwd, queryNormal)
+	return s.modelView(current, catalog)
+}
+
+func (s *Service) modelView(current appsession.CatalogEntry, catalog agentport.ModelCatalog) *ModelView {
 	view := &ModelView{Selected: current.Model, Codex: s.opts.Capability.AgentID == capability.IDCodex}
-	var catalog agentport.ModelCatalog
-	if view.Codex && s.opts.Models != nil {
-		query, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		catalog = s.opts.Models.Models(query, cwd)
-	}
 	view.Default = catalog.DefaultModel
 	if view.Default == "" && current.Model == "" {
 		view.Default = current.ReportedModel

@@ -39,6 +39,7 @@ type managedLarkIntake struct {
 	appID     string
 
 	queue          *appintake.Queue
+	dashboardQueue dashboardActions
 	commandMu      sync.RWMutex
 	commandOptions CommandOptions
 	quoteResolver  LarkQuoteResolver
@@ -406,6 +407,7 @@ func managedCodexFromStore(input *appconfigstore.CodexConfig) *profile.CodexConf
 		SHA256:           input.SHA256,
 		Owner:            input.Owner,
 		Mode:             input.Mode,
+		HTTPSProxy:       input.HTTPSProxy,
 		CodexHome:        input.CodexHome,
 		InheritCodexHome: input.InheritCodexHome,
 		IgnoreUserConfig: input.IgnoreUserConfig,
@@ -661,11 +663,13 @@ func (i *managedLarkIntake) Dispatch(ctx context.Context, input CardActionDispat
 		scope := appintake.CardActionScope(toInternalLarkCardActionInput(input))
 		message := managedCardActionMessage(input, scope)
 		message.MentionedBot = true
+		i.reportDashboardRejection(ctx, input, time.Time{}, "config-unavailable")
 		i.notifyRuntimeConfigFailure(ctx, message, scope, err)
 		return CardActionDispatchResult{Outcome: CardDispatchRejected, RejectReason: "config-unavailable"}, nil
 	}
 	decision := i.cardActionAccessDecisionWithProfile(input, runtimeConfig.profile)
 	if !decision.OK {
+		i.reportDashboardRejection(ctx, input, time.Time{}, "access")
 		i.recordInfo(ctx, "callback.denied", map[string]any{
 			"phase":     "managed_card_action",
 			"messageId": input.MessageID,
@@ -681,7 +685,18 @@ func (i *managedLarkIntake) Dispatch(ctx context.Context, input CardActionDispat
 		command, args := managedCardActionCommand(input)
 		submittedAt := time.Now()
 		input = cloneManagedCardActionInput(input)
-		if !i.startManagedTask(func(ctx context.Context) {
+		if section, _ := input.ActionValue["dashboard"].(string); section != "" && input.MessageID != "" {
+			start, full := i.dashboardQueue.enqueue(dashboardAction{input: input, at: submittedAt})
+			if full {
+				i.reportDashboardRejection(ctx, input, submittedAt, "dashboard-busy")
+				return CardActionDispatchResult{Outcome: CardDispatchRejected, RejectReason: "dashboard-busy"}, nil
+			}
+			id := input.MessageID
+			if start && !i.startManagedTask(func(ctx context.Context) { i.runDashboardActions(ctx, id) }) {
+				i.dashboardQueue.discard(id)
+				return CardActionDispatchResult{}, context.Canceled
+			}
+		} else if !i.startManagedTask(func(ctx context.Context) {
 			i.dispatchDetachedCardCommand(ctx, input, submittedAt, runtimeConfig)
 		}) {
 			return CardActionDispatchResult{}, context.Canceled
@@ -730,6 +745,17 @@ func cloneManagedValue(value any) any {
 
 func (i *managedLarkIntake) dispatchDetachedCardCommand(ctx context.Context, input CardActionDispatchInput, submittedAt time.Time, runtimeConfig managedRuntimeConfig) {
 	result, err := i.dispatchCardActionNow(ctx, input, submittedAt, runtimeConfig)
+	if section, _ := input.ActionValue["dashboard"].(string); section != "" {
+		// Delivery failures have their own fallback in sendDashboard.
+		if err != nil && result.CommandResponse == nil && result.Outcome == CardDispatchCommand {
+			scope := appintake.CardActionScope(toInternalLarkCardActionInput(input))
+			msg := managedCardActionMessage(input, scope)
+			if notifyErr := i.sendMarkdown(ctx, msg.ChatID, "面板操作未能完成，请重新发送 /config 检查最新设置。", managedReplyOptions(msg, scope)); notifyErr != nil {
+				i.recordError(ctx, errors.New("dashboard notification failed"), map[string]any{"phase": "dashboard_notification"})
+			}
+		}
+		return
+	}
 	fields := map[string]any{"phase": "managed_card_action_detached", "messageId": input.MessageID}
 	if cmd, _ := managedCardActionCommand(input); cmd != "" {
 		fields["command"] = cmd
@@ -745,6 +771,10 @@ func (i *managedLarkIntake) dispatchDetachedCardCommand(ctx context.Context, inp
 }
 
 func (i *managedLarkIntake) dispatchCardActionNow(ctx context.Context, input CardActionDispatchInput, submittedAt time.Time, runtimeConfig managedRuntimeConfig) (CardActionDispatchResult, error) {
+	op := newDashboardOperation(input, submittedAt)
+	if op != nil {
+		defer op.record(ctx, i)
+	}
 	if command, args := managedCardActionCommand(input); command == "panel" && (args == "access" || args == "allGroups") && input.ChatType == LarkChatTypeP2P {
 		i.refreshRuntimeKnownChatsIfEmpty(ctx)
 	}
@@ -761,6 +791,16 @@ func (i *managedLarkIntake) dispatchCardActionNow(ctx context.Context, input Car
 		}),
 		CarrierThreads: managedCarrierThreadResolver{transport: i.transport},
 	})
+	response, handled := result.CommandResponse.(CommandResponse)
+	handled = handled && response.Handled && result.Outcome == CardDispatchCommand
+	if op != nil {
+		op.execution = time.Since(op.started)
+		if err != nil {
+			op.failure = "command"
+		} else if !handled || result.RejectReason != "" {
+			op.failure = "rejected"
+		}
+	}
 	if err != nil {
 		if errors.Is(err, ErrCardCallbackDenied) || errors.Is(err, ErrCardCallbackAuthMissing) {
 			i.recordInfo(ctx, "callback.denied", map[string]any{
@@ -771,17 +811,25 @@ func (i *managedLarkIntake) dispatchCardActionNow(ctx context.Context, input Car
 		}
 		return result, err
 	}
-	if result.Outcome == CardDispatchCommand {
-		if response, ok := result.CommandResponse.(CommandResponse); ok && response.Handled {
-			scope := toInternalLarkScope(result.Scope)
-			i.applyQueueCommand(&response, scope.Key)
-			msg := managedCardActionMessage(input, scope)
-			if !submittedAt.IsZero() {
-				i.waitCardActionSettle(ctx, submittedAt)
+	if handled {
+		scope := toInternalLarkScope(result.Scope)
+		i.applyQueueCommand(&response, scope.Key)
+		msg := managedCardActionMessage(input, scope)
+		if op != nil {
+			op.result(response, runtimeConfig.profile.Workspaces.Default)
+			if response.Kind == CommandResponseReconnect {
+				ctx = context.WithoutCancel(ctx)
 			}
-			if sendErr := i.sendCommandResponse(ctx, msg, scope, response); sendErr != nil {
-				return result, sendErr
-			}
+			sendErr := i.sendDashboard(ctx, msg, scope, op, response)
+			i.scheduleAccountReconnect(msg, response)
+			i.scheduleGroupMsgScopeGrant(msg, response)
+			return result, sendErr
+		}
+		if !submittedAt.IsZero() {
+			i.waitCardActionSettle(ctx, submittedAt)
+		}
+		if sendErr := i.sendCommandResponse(ctx, msg, scope, response); sendErr != nil {
+			return result, sendErr
 		}
 	}
 	return result, nil
@@ -790,6 +838,9 @@ func (i *managedLarkIntake) dispatchCardActionNow(ctx context.Context, input Car
 func (i *managedLarkIntake) shouldDetachCardCommand(input CardActionDispatchInput) bool {
 	if isManagedSignedCardAction(input.ActionValue) {
 		return false
+	}
+	if section, _ := input.ActionValue["dashboard"].(string); section != "" {
+		return true
 	}
 	command, _ := managedCardActionCommand(input)
 	switch command {
@@ -1416,15 +1467,18 @@ func (i *managedLarkIntake) sendCommandResponse(ctx context.Context, msg appinta
 		// Closing the old connection cancels the incoming command context.
 		ctx = context.WithoutCancel(ctx)
 	}
+	if response.Panel != nil && response.Panel.Page == "home" {
+		return i.sendDashboard(ctx, msg, scope, nil, response)
+	}
 	if i.shouldSendAccountRetryForm(msg, response) {
 		return i.sendAccountFailureRetryForm(ctx, msg, scope, response.Account)
 	}
 	var err error
 	if card := i.commandResponseCard(ctx, response); card != nil {
-		if msg.RawContentType == "card_action" && (response.Panel == nil || response.Panel.Page != "home") {
+		if msg.RawContentType == "card_action" {
 			card = appcardkit.WithPanelBack(card)
 		}
-		err = i.sendCommandCardResponse(ctx, msg, scope, card)
+		err = i.sendCommandCardResponse(ctx, msg, scope, card, nil)
 	} else if !response.NoReply && strings.TrimSpace(response.Markdown) != "" {
 		err = i.sendMarkdown(ctx, msg.ChatID, response.Markdown, managedReplyOptions(msg, scope))
 	}
@@ -1615,13 +1669,21 @@ func (i *managedLarkIntake) waitGroupMsgScopeGrant(parent context.Context, link 
 	}
 }
 
-func (i *managedLarkIntake) sendCommandCardResponse(ctx context.Context, msg appintake.MessageInput, scope appintake.Scope, card map[string]any) error {
+func (i *managedLarkIntake) sendCommandCardResponse(ctx context.Context, msg appintake.MessageInput, scope appintake.Scope, card map[string]any, op *dashboardOperation) error {
 	if i.transport == nil {
 		return ErrNilLarkTransport
 	}
+	if op != nil {
+		op.delivery = "send"
+	}
 	if msg.RawContentType == "card_action" && msg.MessageID != "" {
 		if err := i.transport.UpdateCard(ctx, LarkUpdateCardRequest{MessageID: msg.MessageID, Card: card}); err == nil {
+			if op != nil {
+				op.delivery = "update"
+			}
 			return nil
+		} else if op != nil {
+			op.delivery = "send-after-update-failure"
 		} else {
 			i.recordError(ctx, err, map[string]any{"phase": "managed_command_card_update", "messageId": msg.MessageID})
 		}

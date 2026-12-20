@@ -29,6 +29,7 @@ import (
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/permissions"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/profile"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/runpolicy"
+	agentport "github.com/GatewayJ/lark-bridge-agent-sdk/internal/ports/agent"
 )
 
 const (
@@ -241,6 +242,7 @@ type Options struct {
 	Workspaces        WorkspaceStore
 	Executor          Executor
 	Models            ModelProvider
+	Queries           *QueryCache
 	CodexUsage        func(context.Context) (string, error)
 	CodexHistory      CodexHistoryProvider
 	ClaudeHistory     ClaudeHistoryProvider
@@ -270,6 +272,9 @@ type Service struct {
 func New(opts Options) *Service {
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	if opts.Queries == nil {
+		opts.Queries = &QueryCache{}
 	}
 	if opts.ResumeStore == nil {
 		opts.ResumeStore = NewResumeStore(opts.Now)
@@ -318,6 +323,7 @@ type ModelView struct {
 }
 
 type Response struct {
+	Applied   bool           `json:"-"` // Successful mutations with a text-only response.
 	Panel     *panel.View    `json:"panel,omitempty"`
 	Model     *ModelView     `json:"model,omitempty"`
 	Handled   bool           `json:"handled"`
@@ -967,6 +973,10 @@ func (s *Service) handleResume(ctx context.Context, req Request) (Response, erro
 		}
 	}
 
+	return s.resumeList(ctx, req, limit, queryRefresh, &QueryInfo{})
+}
+
+func (s *Service) resumeList(ctx context.Context, req Request, limit int, mode queryMode, info *QueryInfo) (Response, error) {
 	identity, _, ok, userVisible, err := s.catalogIdentity(req)
 	if err != nil {
 		return Response{}, err
@@ -979,12 +989,12 @@ func (s *Service) handleResume(ctx context.Context, req Request) (Response, erro
 	}
 
 	if s.opts.Capability.AgentID == capability.IDCodex {
-		return s.listCodexResume(ctx, req, identity, limit)
+		return s.listCodexResume(ctx, req, identity, limit, mode, info)
 	}
 	return s.listClaudeResume(ctx, req, identity, limit)
 }
 
-func (s *Service) listCodexResume(ctx context.Context, req Request, identity appsession.CatalogIdentity, limit int) (Response, error) {
+func (s *Service) listCodexResume(ctx context.Context, req Request, identity appsession.CatalogIdentity, limit int, mode queryMode, info *QueryInfo) (Response, error) {
 	cwd := identity.CWDRealpath
 	var current appsession.CatalogEntry
 	hasCurrent := false
@@ -992,10 +1002,8 @@ func (s *Service) listCodexResume(ctx context.Context, req Request, identity app
 		current, hasCurrent = s.opts.SessionCatalog.ActiveFor(identity)
 	}
 	if s.opts.CodexHistory != nil {
-		history, err := s.opts.CodexHistory.ListCodexThreads(ctx, CodexHistoryQuery{CWD: cwd, Limit: limit})
-		if err != nil {
-			history = nil
-		}
+		history, result := s.codexThreads(ctx, req, identity, limit, mode)
+		*info = result
 		if len(history) > 0 {
 			entries := make([]ResumeEntry, 0, len(history))
 			for _, thread := range history {
@@ -1143,6 +1151,24 @@ func (s *Service) applyResume(ctx context.Context, req Request, token string) (R
 }
 
 func (s *Service) handleStatus(ctx context.Context, req Request) (Response, error) {
+	var queries DashboardQueries
+	status, _, err := s.statusSnapshot(ctx, req, req.ChatMode == ChatModeP2P, queryPlan{usage: queryRefresh}, &queries)
+	if err != nil {
+		return Response{}, err
+	}
+	if queries.Usage.Source == "stale" {
+		status.CodexUsage += "\n刷新失败，显示 " + queries.Usage.UpdatedAt.Format("01-02 15:04:05 MST") + " 的记录。"
+	}
+	return Response{
+		Handled:  true,
+		Command:  "/status",
+		Kind:     ResponseStatus,
+		Markdown: statusMarkdown(status),
+		Status:   status,
+	}, nil
+}
+
+func (s *Service) statusSnapshot(ctx context.Context, req Request, usage bool, plan queryPlan, queries *DashboardQueries) (*StatusView, *ModelView, error) {
 	cwd := s.effectiveCWD(req)
 	isCodex := s.opts.Capability.AgentID == capability.IDCodex
 	sessionID := ""
@@ -1151,7 +1177,7 @@ func (s *Service) handleStatus(ctx context.Context, req Request) (Response, erro
 	var current appsession.CatalogEntry
 	if s.opts.SessionCatalog != nil {
 		if identity, _, ok, _, err := s.catalogIdentity(req); err != nil {
-			return Response{}, err
+			return nil, nil, err
 		} else if ok {
 			current = s.opts.SessionCatalog.CurrentFor(identity)
 		}
@@ -1187,26 +1213,29 @@ func (s *Service) handleStatus(ctx context.Context, req Request) (Response, erro
 		Scope:               req.ScopeID,
 		ChatMode:            req.ChatMode,
 	}
-	if isCodex {
-		view := s.modelPicker(ctx, cwd, current)
-		if status.Model == "" {
-			status.Model = cmp.Or(current.ReportedModel, view.Default)
-		}
-		status.Effort = cmp.Or(current.Effort, view.DefaultEffort, "CLI 默认")
-		status.CodexUsage = "暂时无法获取"
-		if s.opts.CodexUsage != nil {
-			if usage, err := s.opts.CodexUsage(ctx); err == nil && usage != "" {
-				status.CodexUsage = usage
-			}
-		}
+	if !isCodex {
+		return status, s.modelView(current, agentport.ModelCatalog{}), nil
 	}
-	return Response{
-		Handled:  true,
-		Command:  "/status",
-		Kind:     ResponseStatus,
-		Markdown: statusMarkdown(status),
-		Status:   status,
-	}, nil
+	var wg sync.WaitGroup
+	if usage && s.opts.CodexUsage != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			status.CodexUsage, queries.Usage = s.codexUsage(ctx, plan.usage)
+		}()
+	}
+	catalog, modelInfo := s.modelCatalog(ctx, cwd, plan.models)
+	queries.Models = modelInfo
+	view := s.modelView(current, catalog)
+	if status.Model == "" {
+		status.Model = cmp.Or(current.ReportedModel, view.Default)
+	}
+	status.Effort = cmp.Or(current.Effort, view.DefaultEffort, "CLI 默认")
+	wg.Wait()
+	if usage && status.CodexUsage == "" {
+		status.CodexUsage = "暂时无法获取"
+	}
+	return status, view, nil
 }
 
 func (s *Service) handleStop(ctx context.Context, req Request) (Response, error) {
@@ -1497,6 +1526,8 @@ func (s *Service) handleDoctor(ctx context.Context, req Request) (Response, erro
 }
 
 func (s *Service) runDoctorEcho(ctx context.Context, submitter doctorSubmitter, req Request, allow runpolicy.Allow) string {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	execution, err := submitter.Submit(ctx, runexecutor.SubmitRunInput{
 		ScopeID: req.ScopeID + ":doctor",
 		Policy: runexecutor.RunPolicy{
@@ -1507,7 +1538,8 @@ func (s *Service) runDoctorEcho(ctx context.Context, submitter doctorSubmitter, 
 			PermissionMode: allow.PermissionMode,
 			ExpiresAt:      allow.ExpiresAt,
 		},
-		Nowait: true,
+		Nowait:      true,
+		StopGraceMs: 1000,
 		Observability: runexecutor.Observability{
 			Profile: s.opts.ProfileName,
 			Agent:   string(s.opts.Capability.AgentID),
@@ -1516,14 +1548,27 @@ func (s *Service) runDoctorEcho(ctx context.Context, submitter doctorSubmitter, 
 		},
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			return doctorInterrupted(ctx)
+		}
 		var rejected *runexecutor.RunRejected
 		if errors.As(err, &rejected) && rejected.Code == runexecutor.RunRejectedPoolFull {
 			return "pool-full"
 		}
 		return "failed"
 	}
+	defer func() {
+		if ctx.Err() != nil {
+			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer stop()
+			_ = execution.Stop(cleanup)
+		}
+	}()
 	echo := ""
 	for event := range execution.Subscribe(ctx) {
+		if ctx.Err() != nil {
+			return doctorInterrupted(ctx)
+		}
 		switch string(event.Type) {
 		case "text":
 			if event.Delta != nil {
@@ -1545,11 +1590,21 @@ func (s *Service) runDoctorEcho(ctx context.Context, submitter doctorSubmitter, 
 			return "error"
 		}
 	}
+	if ctx.Err() != nil {
+		return doctorInterrupted(ctx)
+	}
 	trimmed := strings.TrimSpace(echo)
 	if trimmed == "" {
 		return "empty"
 	}
 	return trimmed
+}
+
+func doctorInterrupted(ctx context.Context) string {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "诊断超时，请检查网络连接后重试。"
+	}
+	return "诊断已取消。"
 }
 
 func (s *Service) handleConfig(ctx context.Context, req Request) (Response, error) {
@@ -1611,19 +1666,29 @@ func (s *Service) submitConfig(ctx context.Context, req Request) (*ConfigView, e
 		}
 		defaultWorkspace = resolved.CWDRealpath
 	}
-	currentPrefs := map[string]any{
-		"messageReply":          view.Snapshot.MessageReply,
-		"showToolCalls":         view.Snapshot.ShowToolCalls,
-		"cotMessages":           view.Snapshot.CotMessages,
-		"maxConcurrentRuns":     view.Snapshot.MaxConcurrentRuns,
-		"runIdleTimeoutMinutes": view.Snapshot.RunIdleTimeoutMinutes,
+	// The two panel forms share this handler with legacy full submissions.
+	// Keep fields omitted by the caller untouched, including concurrent updates.
+	field := func(name, alias string) (string, bool) {
+		_, first := req.FormValue[name]
+		_, second := req.FormValue[alias]
+		return strings.TrimSpace(formString(req.FormValue, name, alias)), first || second
 	}
-	messageReply := parseMessageReply(formString(req.FormValue, "message_reply", "messageReply"), getMessageReply(currentPrefs))
-	showToolCalls := parseShowToolCalls(formString(req.FormValue, "show_tool_calls", "showToolCalls"), getShowToolCalls(currentPrefs))
-	cotMessages := parseCotMessages(formString(req.FormValue, "cot_messages", "cotMessages"), getCotMessages(currentPrefs))
-	maxConcurrentRuns := parseClampedInt(formString(req.FormValue, "max_concurrent_runs", "maxConcurrentRuns"), getMaxConcurrentRuns(currentPrefs), 1, 50, false)
-	runIdleTimeoutMinutes := parseClampedInt(formString(req.FormValue, "run_idle_timeout_minutes", "runIdleTimeoutMinutes"), getRunIdleTimeoutMinutes(currentPrefs), 0, 120, true)
-	requireMention := parseRequireMention(formString(req.FormValue, "require_mention_in_group", "requireMentionInGroup"), view.Snapshot.RequireMentionInGroup)
+	messageReply, hasReply := field("message_reply", "messageReply")
+	tools, hasTools := field("show_tool_calls", "showToolCalls")
+	messages, hasMessages := field("cot_messages", "cotMessages")
+	mention, hasMention := field("require_mention_in_group", "requireMentionInGroup")
+	maxRuns, hasMax := field("max_concurrent_runs", "maxConcurrentRuns")
+	idle, hasIdle := field("run_idle_timeout_minutes", "runIdleTimeoutMinutes")
+	if req.FromCard {
+		if n, err := strconv.Atoi(maxRuns); hasMax && (err != nil || n < 1 || n > 50) {
+			view.Failure = "同时运行的任务数需要填写 1 至 50 之间的整数。"
+			return view, nil
+		}
+		if n, err := strconv.Atoi(idle); hasIdle && (err != nil || n < 0 || n > 120) {
+			view.Failure = "默认超时需要填写 0 至 120 之间的整数。"
+			return view, nil
+		}
+	}
 	previousLarkIdentity := configstore.LarkCliIdentityPreset(view.Snapshot.LarkCLIIdentity)
 	larkIdentity := parseLarkCLIIdentity(formString(req.FormValue, "lark_cli_identity", "larkCliIdentity"), previousLarkIdentity)
 	identityChanged := larkIdentity != previousLarkIdentity
@@ -1640,23 +1705,36 @@ func (s *Service) submitConfig(ctx context.Context, req Request) (*ConfigView, e
 			prof.Workspaces.Default = defaultWorkspace
 		}
 		prefs := copyAnyMap(prof.Preferences)
-		prefs["messageReply"] = messageReply
-		prefs["messageReplyMigrated"] = true
-		prefs["showToolCalls"] = showToolCalls
-		prefs["cotMessages"] = cotMessages
-		prefs["maxConcurrentRuns"] = maxConcurrentRuns
-		prefs["runIdleTimeoutMinutes"] = runIdleTimeoutMinutes
-		prof.Preferences = prefs
-		prof.Access.RequireMentionInGroup = requireMention
-		prof.LarkCli = configstore.LarkCliConfig{
-			IdentityPreset: larkIdentity,
-			LocalUserImport: &configstore.LarkCliLocalUserImport{
-				Status:      configstore.LarkCliUserImportNotNeeded,
-				AttemptedAt: s.opts.Now().UTC().Format(time.RFC3339),
-				Reason:      larkCLIManualReason(larkIdentity),
-			},
+		if hasReply {
+			prefs["messageReply"] = parseMessageReply(messageReply, getMessageReply(prefs))
+			prefs["messageReplyMigrated"] = true
 		}
-		_ = root
+		if hasTools {
+			prefs["showToolCalls"] = parseShowToolCalls(tools, getShowToolCalls(prefs))
+		}
+		if hasMessages {
+			prefs["cotMessages"] = parseCotMessages(messages, getCotMessages(prefs))
+		}
+		if hasMax {
+			prefs["maxConcurrentRuns"] = parseClampedInt(maxRuns, getMaxConcurrentRuns(prefs), 1, 50, false)
+		}
+		if hasIdle {
+			prefs["runIdleTimeoutMinutes"] = parseClampedInt(idle, getRunIdleTimeoutMinutes(prefs), 0, 120, true)
+		}
+		prof.Preferences = prefs
+		if hasMention {
+			prof.Access.RequireMentionInGroup = parseRequireMention(mention, prof.Access.RequireMentionInGroup)
+		}
+		if identityChanged {
+			prof.LarkCli = configstore.LarkCliConfig{
+				IdentityPreset: larkIdentity,
+				LocalUserImport: &configstore.LarkCliLocalUserImport{
+					Status:      configstore.LarkCliUserImportNotNeeded,
+					AttemptedAt: s.opts.Now().UTC().Format(time.RFC3339),
+					Reason:      larkCLIManualReason(larkIdentity),
+				},
+			}
+		}
 		return nil
 	}); err != nil {
 		if identityApplied {
@@ -2156,6 +2234,7 @@ func (s *Service) configLoadOptions() configstore.LoadOptions {
 			SHA256:           s.opts.ProfileConfig.Codex.SHA256,
 			Owner:            s.opts.ProfileConfig.Codex.Owner,
 			Mode:             s.opts.ProfileConfig.Codex.Mode,
+			HTTPSProxy:       s.opts.ProfileConfig.Codex.HTTPSProxy,
 			CodexHome:        s.opts.ProfileConfig.Codex.CodexHome,
 			InheritCodexHome: s.opts.ProfileConfig.Codex.InheritCodexHome,
 			IgnoreUserConfig: s.opts.ProfileConfig.Codex.IgnoreUserConfig,
@@ -2258,6 +2337,7 @@ func codexFromStore(input *configstore.CodexConfig) *profile.CodexConfig {
 		SHA256:           input.SHA256,
 		Owner:            input.Owner,
 		Mode:             input.Mode,
+		HTTPSProxy:       input.HTTPSProxy,
 		CodexHome:        input.CodexHome,
 		InheritCodexHome: input.InheritCodexHome,
 		IgnoreUserConfig: input.IgnoreUserConfig,
@@ -2457,6 +2537,12 @@ func timeoutResponse(markdown string, view *TimeoutView) Response {
 		Markdown: markdown,
 		Timeout:  view,
 	}
+}
+
+func appliedMessage(command, markdown string) Response {
+	r := message(command, markdown)
+	r.Applied = true
+	return r
 }
 
 func message(command string, markdown string) Response {

@@ -398,3 +398,18 @@ func readFile(t *testing.T, path string) string {
 	}
 	return string(bytes)
 }
+
+func TestHTTPSProxyOnlyOverridesChildEnvironment(t *testing.T) {
+	const proxy = "http://127.0.0.1:8888"
+	t.Setenv("HTTPS_PROXY", "inherited")
+	env := map[string]string{"HTTPS_PROXY": "sdk", "LANG": "en"}
+	a := New(Options{HTTPSProxy: proxy, AdditionalEnv: env})
+	child, err := a.envOverrides()
+	if err != nil || child["HTTPS_PROXY"] != proxy || env["HTTPS_PROXY"] != "sdk" || os.Getenv("HTTPS_PROXY") != "inherited" {
+		t.Fatal("proxy not isolated")
+	}
+	other, _ := New(Options{}).envOverrides()
+	if _, ok := other["HTTPS_PROXY"]; ok {
+		t.Fatal("proxy applied to another profile")
+	}
+}

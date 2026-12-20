@@ -83,6 +83,7 @@ type CodexConfig struct {
 	SHA256           string `json:"sha256,omitempty"`
 	Owner            *int   `json:"owner,omitempty"`
 	Mode             *int   `json:"mode,omitempty"`
+	HTTPSProxy       string `json:"httpsProxy,omitempty"`
 	CodexHome        string `json:"codexHome,omitempty"`
 	InheritCodexHome bool   `json:"inheritCodexHome"`
 	IgnoreUserConfig bool   `json:"ignoreUserConfig"`

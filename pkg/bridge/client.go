@@ -51,6 +51,7 @@ type CodexClientOptions struct {
 	AllowedChats          []string
 	Admins                []string
 	RequireMention        *bool
+	HTTPSProxy            string
 	CodexHome             string
 	InheritCodexHome      *bool
 	IgnoreUserConfig      bool
@@ -96,6 +97,9 @@ func NewCodexClient(options CodexClientOptions) (*Client, error) {
 	if options.Binary == "" {
 		options.Binary = "codex"
 	}
+	if err := profile.ValidateHTTPSProxy(options.HTTPSProxy); err != nil {
+		return nil, err
+	}
 	if err := validateCodexAccess(options.DefaultAccess, options.MaxAccess); err != nil {
 		return nil, err
 	}
@@ -114,6 +118,7 @@ func NewCodexClient(options CodexClientOptions) (*Client, error) {
 	})
 	cfg.Codex = &profile.CodexConfig{
 		BinaryPath:       options.Binary,
+		HTTPSProxy:       options.HTTPSProxy,
 		CodexHome:        options.CodexHome,
 		InheritCodexHome: options.InheritCodexHome == nil || *options.InheritCodexHome,
 		IgnoreUserConfig: options.IgnoreUserConfig,
@@ -122,6 +127,7 @@ func NewCodexClient(options CodexClientOptions) (*Client, error) {
 		Binary:                options.Binary,
 		ProfileStateDir:       options.ProfileStateDir,
 		PromptContextMaxBytes: options.PromptContextMaxBytes,
+		HTTPSProxy:            options.HTTPSProxy,
 		CodexHome:             options.CodexHome,
 		InheritCodexHome:      options.InheritCodexHome,
 		IgnoreUserConfig:      options.IgnoreUserConfig,

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -130,4 +131,32 @@ func mustJSON(t *testing.T, value any) []byte {
 		t.Fatalf("marshal JSON: %v", err)
 	}
 	return data
+}
+
+func TestCodexHTTPSProxyRoundTrip(t *testing.T) {
+	data := readFixture(t, "codex-profile.input.json")
+	snap, err := Normalize(data, LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	for _, value := range []string{"http://127.0.0.1:8888", "https://proxy.example/", "http://[::1]:8080", ""} {
+		snap.Profile.Codex.HTTPSProxy = value
+		if err := SaveRoot(path, snap.Root); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := Load(path, LoadOptions{})
+		if err != nil || saved.Profile.Codex.HTTPSProxy != value {
+			t.Fatalf("proxy round trip failed: %v", err)
+		}
+	}
+	for _, value := range []string{"http://private:password@proxy.example", "https://proxy.example?key=private", "http://:8080", "http://proxy.example:65536", "file:///private", "https://proxy.example/path", "invalid"} {
+		snap.Profile.Codex.HTTPSProxy = value
+		if _, err := Normalize(mustJSON(t, snap.Root), LoadOptions{}); err == nil || strings.Contains(err.Error(), "private") {
+			t.Error("unsafe proxy error on load")
+		}
+		if err := SaveRoot(path, snap.Root); err == nil || strings.Contains(err.Error(), "private") {
+			t.Error("unsafe proxy error on save")
+		}
+	}
 }

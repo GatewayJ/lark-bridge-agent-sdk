@@ -10,6 +10,7 @@ import (
 
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/larkcli"
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/permissions"
+	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/domain/profile"
 )
 
 type rootInput struct {
@@ -57,6 +58,7 @@ type codexInput struct {
 	SHA256           string `json:"sha256"`
 	Owner            *int   `json:"owner"`
 	Mode             *int   `json:"mode"`
+	HTTPSProxy       string `json:"httpsProxy"`
 	CodexHome        string `json:"codexHome"`
 	InheritCodexHome *bool  `json:"inheritCodexHome"`
 	IgnoreUserConfig *bool  `json:"ignoreUserConfig"`
@@ -179,6 +181,11 @@ func normalizeProfileInput(input profileInput, extra map[string]json.RawMessage)
 		return ProfileConfig{}, errors.New("codex profile requires codex configuration")
 	}
 
+	if input.Codex != nil {
+		if err := profile.ValidateHTTPSProxy(input.Codex.HTTPSProxy); err != nil {
+			return ProfileConfig{}, err
+		}
+	}
 	normalizedPermissions, err := permissions.NormalizePermissions(permissions.NormalizeInput{
 		Permissions: input.Permissions,
 		Sandbox:     input.Sandbox,
@@ -347,6 +354,7 @@ func normalizeCodex(input *codexInput) *CodexConfig {
 		SHA256:           input.SHA256,
 		Owner:            input.Owner,
 		Mode:             input.Mode,
+		HTTPSProxy:       input.HTTPSProxy,
 		CodexHome:        input.CodexHome,
 		InheritCodexHome: input.InheritCodexHome == nil || *input.InheritCodexHome,
 		IgnoreUserConfig: input.IgnoreUserConfig != nil && *input.IgnoreUserConfig,
@@ -451,6 +459,7 @@ func codexInputFromConfig(cfg *CodexConfig) *codexInput {
 		SHA256:           cfg.SHA256,
 		Owner:            cfg.Owner,
 		Mode:             cfg.Mode,
+		HTTPSProxy:       cfg.HTTPSProxy,
 		CodexHome:        cfg.CodexHome,
 		InheritCodexHome: &cfg.InheritCodexHome,
 		IgnoreUserConfig: &cfg.IgnoreUserConfig,

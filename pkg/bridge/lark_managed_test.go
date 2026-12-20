@@ -289,7 +289,7 @@ func TestManagedLarkIntakeUsesFetchedOwnerForAccess(t *testing.T) {
 	}
 
 	cards := transport.SentCardSnapshot()
-	if len(cards) != 1 || !strings.Contains(mustMarshalCardKit(t, cards[0].Card), "config.form") {
+	if len(cards) != 1 || !strings.Contains(mustMarshalCardKit(t, cards[0].Card), "管理员设置") {
 		t.Fatalf("owner panel: %+v", cards)
 	}
 }

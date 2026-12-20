@@ -58,7 +58,10 @@ func (a *Adapter) Models(ctx context.Context, cwd string) agentport.ModelCatalog
 		return agentport.ModelCatalog{}
 	}
 	cfg, _ := s.config(ctx, agentport.AgentRunOptions{CWD: cwd}, "")
-	catalog, _ := s.listModels(ctx, false)
+	catalog, err := s.listModels(ctx, false)
+	if err != nil {
+		return agentport.ModelCatalog{DefaultModel: cfg.model, ConfiguredEffort: cfg.effort}
+	}
 	if cfg.model != "" {
 		catalog.DefaultModel = cfg.model
 	}

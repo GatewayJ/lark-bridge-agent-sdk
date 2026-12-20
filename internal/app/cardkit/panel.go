@@ -62,8 +62,6 @@ func PanelCard(view panel.View, known []KnownChat, feedback string) JSONCard {
 
 func renderPanel(view panel.View, known []KnownChat) JSONCard {
 	switch view.Page {
-	case "home":
-		return panelHome(view)
 	case "chat":
 		return card2("新建群聊", []any{
 			markdown("**新建群聊**\n邀请你加入新群，并在当前工作目录开始新会话。"),
@@ -82,47 +80,9 @@ func renderPanel(view panel.View, known []KnownChat) JSONCard {
 	}
 }
 
-func panelHome(view panel.View) JSONCard {
-	title := "**操作面板**"
-	if view.Profile != "" {
-		title += " · " + escapeMD(view.Profile)
-	}
-	model := "选择模型"
-	if view.Codex {
-		model = "模型与推理级别"
-	}
-	session := []map[string]any{confirmAction(panelButton("新会话", "new"), "将停止当前任务、取消排队消息并开始新会话。")}
-	if !view.Group {
-		session = append(session, panelButton("恢复会话", "resume"))
-	}
-	if view.Codex {
-		session = append(session, panelButton("压缩会话", "compact"))
-	}
-	elements := []any{
-		markdown(title + "\n当前会话"),
-		buttonRow(panelButton(model, "model"), panelButton("超时设置", "panel.timeout")),
-		buttonRow(panelButton("查看状态", "status"), panelButton("停止任务", "panel.stop")),
-	}
-	more := []map[string]any{panelButton("文档使用说明", "doc")}
-	if view.CanCreateChat {
-		more = append(more, panelButton("新建群聊", "panel.chat"))
-	}
-	elements = append(elements, collapsedAccessPanel("**会话管理**", []any{buttonRow(session...), buttonRow(more...)}))
-	if view.Admin && view.Group {
-		elements = append(elements, panelButton("当前群访问设置", "panel.access"), markdown("其他管理功能请在私聊中打开 `/config`。"))
-	} else if view.Admin {
-		elements = append(elements, collapsedAccessPanel("**管理员设置**", []any{
-			buttonRow(panelButton("工作目录", "panel.workspaces"), panelButton("消息与运行设置", "config.form")),
-			buttonRow(panelButton("访问控制", "panel.access"), panelButton("应用账号", "account")),
-			buttonRow(panelButton("服务管理", "panel.services"), panelButton("评论任务", "panel.comments")),
-		}))
-	}
-	elements = append(elements, markdown("`/config` 打开面板 · `/status` 查看状态 · `/stop` 停止任务"))
-	return card2("操作面板", elements)
-}
-
 func timeoutCard(v panel.View) JSONCard {
 	title := "会话超时"
+	prefix := ""
 	mode, minutes := "default", ""
 	global := "关闭"
 	if v.GlobalMinutes > 0 {
@@ -138,15 +98,16 @@ func timeoutCard(v panel.View) JSONCard {
 	buttons := buttonRow(panelSubmit("保存设置", "timeoutSave"))
 	if v.Page == "comments" {
 		title = "评论任务"
+		prefix = "comment_"
 		if len(v.Choices) == 0 {
 			return card2(title, []any{markdown("当前没有运行中的评论任务。"), panelButton("刷新列表", "panel.comments")})
 		}
 		fields = append(fields, markdown("超时设置适用于同一条评论的当前任务和后续回复。停止操作仅影响选中的任务。"), panelSelect("comment", "选择正在运行的评论任务", v.Choices))
 		buttons = buttonRow(panelSubmit("保存超时设置", "commentTimeout"), confirmAction(panelSubmit("停止任务", "commentStop"), "停止选中的评论任务？"))
 	}
-	fields = append(fields, selectStatic("timeout_mode", mode, []any{option("跟随全局设置", "default"), option("关闭超时", "off"), option("自定义时长", "custom")}),
-		textInput("minutes", minutes, "自定义时填写 1 至 120 分钟"), buttons)
-	return card2(title, []any{markdown("**" + title + "**\n超过指定时间没有输出时，自动停止任务。全局设置为" + global + "。"), panelForm("timeout", fields...)})
+	fields = append(fields, selectStatic(prefix+"timeout_mode", mode, []any{option("跟随全局设置", "default"), option("关闭超时", "off"), option("自定义时长", "custom")}),
+		textInput(prefix+"minutes", minutes, "自定义时填写 1 至 120 分钟"), buttons)
+	return card2(title, []any{markdown("**" + title + "**\n超过指定时间没有输出时，自动停止任务。全局设置为" + global + "。"), panelForm(prefix+"timeout", fields...)})
 }
 
 func workspacePanel(v panel.View) JSONCard {
@@ -187,11 +148,9 @@ func accessPanel(v panel.View, known []KnownChat) JSONCard {
 		}
 		return card2("当前群访问设置", elements)
 	}
-	elements := []any{markdown("**访问控制**"),
-		collapsedAccessPanel("**当前名单**", []any{
-			markdown(fmt.Sprintf("**允许私聊（%d）**\n%s\n**管理员（%d）**\n%s", len(v.Users), atMentionLine(v.Users), len(v.Admins), atMentionLine(v.Admins))),
-			markdown(fmt.Sprintf("**响应群聊（%d）**\n%s", len(v.Groups), chatList(v.Groups, known))),
-		})}
+	elements := []any{
+		markdown(fmt.Sprintf("**允许私聊（%d）**\n%s\n**管理员（%d）**\n%s\n**响应群聊（%d）**\n%s", len(v.Users), atMentionLine(v.Users), len(v.Admins), atMentionLine(v.Admins), len(v.Groups), chatList(v.Groups, known))),
+	}
 	if !v.CanSaveAccess {
 		return card2("访问控制", append(elements, markdown("未配置 ConfigPath，访问名单仅供查看。")))
 	}

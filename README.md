@@ -43,12 +43,33 @@ The module targets Go 1.23 or newer.
 Send `/config` or `/help` to open the same panel. Use `/status` to check the
 current session or `/stop` to interrupt it directly. Existing commands still work.
 
-The panel offers model selection, session timeouts and session management.
+The panel opens with a refreshable status section above the session actions.
+Direct messages also show the working directory, session ID and Codex usage.
+Each form expands in place. Saving a form reloads the card and resets unsaved
+edits in other forms. On large cards, some sections load when clicked.
+Message and runtime settings are saved independently.
 Resume history is available in direct messages. Administrators can also manage
 workspaces, messaging and runtime preferences, access, app credentials,
 services and comment tasks. Each action checks the operator’s permissions.
 
 In groups, the admin panel only controls access for the current group. Open a direct message to view the full access list or change app credentials. Access lists are read-only without `ConfigPath`. Comment timeout changes apply to active runs and future replies on that comment.
+
+In a direct message, **Refresh status** fetches fresh models and usage.
+**Refresh history** only reloads sessions for the current directory. The panel
+queries models, usage and history concurrently with independent timeouts of
+4, 5 and 3 seconds. It reuses models for 5 minutes and usage and history for
+60 seconds. Edits only fetch data needed by the action. If a refresh fails,
+the panel labels the last successful result and its timestamp. Results expire
+after 15 minutes. The agent probe in `/doctor` has a 15-second deadline.
+
+To use a proxy for Codex, set `profiles.<name>.codex.httpsProxy` in `config.json`
+to an HTTP or HTTPS origin such as `http://127.0.0.1:8080` and restart that
+profile. Omit credentials, paths and query parameters. SDK callers can set
+`CodexClientOptions.HTTPSProxy`. Only Codex child processes receive this
+`HTTPS_PROXY` override. Feishu connections retain their existing network settings.
+
+The `dashboard.action` log records the control, outcome, query sources and
+timings in milliseconds for queueing, execution, rendering, waiting and delivery.
 
 ## Minimal Codex + Feishu Example
 

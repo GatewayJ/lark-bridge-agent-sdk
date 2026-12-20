@@ -60,6 +60,7 @@ type ListOptions struct {
 	CWD              string
 	Limit            int
 	ProfileStateDir  string
+	HTTPSProxy       string
 	CodexHome        string
 	InheritCodexHome *bool
 	Timeout          time.Duration
@@ -589,6 +590,9 @@ func sourceValue(raw json.RawMessage) string {
 
 func envOverrides(opts ListOptions) map[string]string {
 	overrides := map[string]string{}
+	if opts.HTTPSProxy != "" {
+		overrides["HTTPS_PROXY"] = opts.HTTPSProxy
+	}
 	if opts.CodexHome != "" {
 		overrides["CODEX_HOME"] = opts.CodexHome
 		return overrides
