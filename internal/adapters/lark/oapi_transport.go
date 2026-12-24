@@ -727,6 +727,9 @@ func (t *OAPITransport) CompleteMessageCOT(ctx context.Context, req appcot.Compl
 		SupportedAccessTokenTypes: []larkcore.AccessTokenType{larkcore.AccessTokenTypeTenant},
 	})
 	if err != nil {
+		if retryableSDKError(err) {
+			return appcot.Retryable(err)
+		}
 		return err
 	}
 	err = checkOAPIRawCode("complete message COT", resp.RawBody)

@@ -18,12 +18,16 @@ type threadConfig struct {
 	effort       string
 }
 
-func (s *appServer) config(ctx context.Context, opts agentport.AgentRunOptions, instructions string) (threadConfig, error) {
+func (s *appServer) config(ctx context.Context, opts agentport.AgentRunOptions, instructions string, maxAttempts int) (threadConfig, error) {
 	cfg := threadConfig{cwd: opts.CWD, model: opts.Model}
 	var data json.RawMessage
 	var err error
-	for attempt := 1; attempt <= 2; attempt++ {
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		query, cancel := context.WithTimeout(ctx, 3*time.Second)
+		if trace, ok := ctx.Value(setupTraceKey{}).(setupTrace); ok {
+			trace.rpcAttempt = attempt
+			query = context.WithValue(query, setupTraceKey{}, trace)
+		}
 		data, err = s.call(query, "config/read", map[string]any{"cwd": opts.CWD, "includeLayers": false})
 		cancel()
 		if ctx.Err() != nil {
@@ -72,7 +76,8 @@ func (a *Adapter) Models(ctx context.Context, cwd string) agentport.ModelCatalog
 	if err != nil {
 		return agentport.ModelCatalog{}
 	}
-	cfg, _ := s.config(ctx, agentport.AgentRunOptions{CWD: cwd}, "")
+	// 模型查询共用 4 秒时限，读取配置后要给 model/list 保留时间。
+	cfg, _ := s.config(ctx, agentport.AgentRunOptions{CWD: cwd}, "", 1)
 	catalog, err := s.listModels(ctx, false)
 	if err != nil {
 		return agentport.ModelCatalog{DefaultModel: cfg.model, ConfiguredEffort: cfg.effort}

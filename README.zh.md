@@ -205,15 +205,21 @@ Bridge 根据消息 ID 和内容版本提供 `contentFile`。更改引用、使�
 常驻 Codex 准备会话的默认时限为 120 秒，包含获取连接、读取配置、查询模型、
 创建或恢复会话的时间。机器人 profile 可设置 `preferences.codexSetupTimeoutSeconds`
 （1–3600 秒），修改后重启 Bridge。SDK 客户端可设置 `CodexClientOptions.SetupTimeout`。
-`codex.setup.completed` 和 `codex.setup.failed` 记录阶段、耗时、尝试次数及可用的 RPC 请求编号。
+`codex.setup.completed` 和 `codex.setup.failed` 记录阶段和耗时。
+`attempt` 表示第几次准备会话，`rpcAttempt` 表示本次连接中该 RPC 的尝试次数，
+`requestId` 用于查找对应的请求。查询模型列表时只读取一次配置。
 会话准备期间连接中断时允许重新连接一次。提交任务后不会重复发送 `turn/start`。
 
 CoT 创建和更新遇到临时连接故障时，只有确认请求尚未发出或服务明确返回限流错误，
 才会按原顺序重试，最多尝试三次。普通进度消息成功发出后，Bridge 才会提示已恢复展示。
 任务结束时直接发送最终回复，所有分段和重试共用 30 秒，每个分段重试时沿用自己的 UUID。
+普通 Markdown 消息更新失败时，Bridge 会保留时间发送尚未显示的回复内容。
+如果任务结束后才收到 CoT 创建响应，Bridge 会使用返回的消息标识关闭进度消息。
+关闭请求超时后可以使用同一标识重试，飞书明确返回消息已结束时视为成功。
+
 内置 HTTP 客户端记录失败、重试及耗时达到 2 秒的请求，可通过 `lark.http.failed` 和
 `lark.http.completed` 查看 DNS、TCP、TLS、连接复用、写入请求和等待首个响应字节的情况。
-最终答复最多等待进度消息结束请求 200 毫秒。
+`bodyMs` 记录读取响应正文的耗时，`durationMs` 包含读取正文的时间。
 
 已有会话中的重复内容可以通过 `/compact` 压缩。读取协议会增加工具请求，
 总 token 使用量取决于任务内容及缓存情况。

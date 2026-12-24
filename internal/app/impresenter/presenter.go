@@ -280,7 +280,7 @@ func Present(ctx context.Context, input Input) (cardrender.RunState, error) {
 				if separateFinal {
 					progressState = progressOnlyState(state)
 				}
-				if separateFinal && !isActive(state) {
+				if !isActive(state) {
 					goto done
 				}
 				progress.update(state)
@@ -295,9 +295,6 @@ func Present(ctx context.Context, input Input) (cardrender.RunState, error) {
 					} else if markdownStream.messageID != "" {
 						markdownUpdateFailed = true
 					}
-				}
-				if !isActive(state) {
-					goto done
 				}
 			}
 		}

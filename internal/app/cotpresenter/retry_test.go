@@ -80,7 +80,7 @@ func TestCOTQueueBoundAndCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	calls := 0
-	err := retry(ctx, time.Second, func(context.Context) error { calls++; cancel(); return Unsent(context.DeadlineExceeded) })
+	err := retry(ctx, time.Second, func(context.Context) error { calls++; cancel(); return Retryable(context.DeadlineExceeded) })
 	if calls != 1 || !errors.Is(err, context.Canceled) {
 		t.Fatalf("calls=%d err=%v", calls, err)
 	}

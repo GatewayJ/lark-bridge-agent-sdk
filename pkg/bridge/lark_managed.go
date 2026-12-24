@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	appcardkit "github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/cardkit"
@@ -1061,6 +1062,7 @@ func (i *managedLarkIntake) presentRun(ctx context.Context, input managedPresent
 			})
 		}
 	}
+	var succeeded atomic.Bool
 	cotDone := make(chan struct{})
 	if !i.startManagedTask(func(_ context.Context) {
 		defer close(cotDone)
@@ -1069,7 +1071,20 @@ func (i *managedLarkIntake) presentRun(ctx context.Context, input managedPresent
 			return
 		}
 		defer logFailure(fanoutCtx)
-		if err := appcot.ConsumeEvents(fanoutCtx, cotEvents, publisher, input.COTMessages); err != nil {
+		var err error
+		if createCtx.Err() != nil {
+			// 最终回复已经开始发送，只关闭延迟创建的进度消息。
+			reason := "error"
+			if succeeded.Load() {
+				reason = "done"
+			}
+			closeCtx, stop := context.WithTimeout(context.WithoutCancel(fanoutCtx), 5*time.Second)
+			defer stop()
+			err = publisher.Finish(closeCtx, reason)
+		} else {
+			err = appcot.ConsumeEvents(fanoutCtx, cotEvents, publisher, input.COTMessages)
+		}
+		if err != nil {
 			i.recordError(fanoutCtx, err, map[string]any{"phase": "cot.complete", "runId": input.RunID})
 		}
 	}) {
@@ -1095,8 +1110,9 @@ func (i *managedLarkIntake) presentRun(ctx context.Context, input managedPresent
 		ResumeProgress:    publisher.Degraded(),
 		OnResumeProgress:  logFailure,
 		OnProgressStarted: notifyFallback,
-		BeforeFinal: func(context.Context, appcardrender.RunState) error {
-			// 最终回复耗时较长时，也要及时取消尚未完成的 CoT 创建请求。
+		BeforeFinal: func(_ context.Context, state appcardrender.RunState) error {
+			succeeded.Store(state.Status == appcardrender.StatusSucceeded)
+			// 结束创建重试，已发出的请求在自己的时限内等待消息标识。
 			time.AfterFunc(200*time.Millisecond, cancelCreate)
 			return nil
 		},

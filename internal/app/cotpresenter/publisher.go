@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -89,8 +90,12 @@ func (p *Publisher) Start(ctx context.Context) bool {
 	p.mu.Unlock()
 	var ref Ref
 	err := retry(create, 3*time.Second, func(request context.Context) error {
+		// 服务端可能已经创建消息。保留本次请求的截止时间，取消时停止后续重试。
+		deadline, _ := request.Deadline()
+		responseCtx, stop := context.WithDeadline(context.WithoutCancel(request), deadline)
+		defer stop()
 		var err error
-		ref, err = p.client.CreateMessageCOT(request, CreateRequest{
+		ref, err = p.client.CreateMessageCOT(responseCtx, CreateRequest{
 			ReceiveID:       p.chatID,
 			OriginMessageID: p.originMessageID,
 		})
@@ -110,6 +115,10 @@ func (p *Publisher) Start(ctx context.Context) bool {
 	}
 	p.ref = ref
 	p.mu.Unlock()
+	if ctx.Err() != nil {
+		// 调用方仍需使用刚收到的标识关闭消息。
+		return true
+	}
 	p.Enqueue("RUN_STARTED", map[string]any{
 		"threadId": p.scope,
 		"runId":    p.runID,
@@ -234,7 +243,13 @@ func (p *Publisher) finish(ctx context.Context, reason string) error {
 		reason = "error"
 	}
 	completeErr := retry(ctx, 2*time.Second, func(request context.Context) error {
-		return p.client.CompleteMessageCOT(request, CompleteRequest{Ref: ref, Reason: reason})
+		// 关闭请求始终使用同一条消息的标识，超时后允许再次关闭。
+		err := p.client.CompleteMessageCOT(request, CompleteRequest{Ref: ref, Reason: reason})
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			return Retryable(err)
+		}
+		return err
 	})
 	return errors.Join(flushErr, completeErr)
 }

@@ -117,7 +117,8 @@ func (r *serverRun) finish(err error) {
 func (r *serverRun) execute(a *Adapter, m *residentServer, opts agentport.AgentRunOptions) error {
 	setup, cancel := context.WithTimeout(r.ctx, a.setupTimeout)
 	defer cancel()
-	setup = context.WithValue(setup, setupTraceKey{}, setupTrace{a.loggerSnapshot(), opts.RunID, 1})
+	trace := setupTrace{logger: a.loggerSnapshot(), runID: opts.RunID, attempt: 1}
+	setup = context.WithValue(setup, setupTraceKey{}, trace)
 	start := time.Now()
 	prepared, prepareErr := a.preparePrompt(opts)
 	recordSetup(setup, "prompt", start, 0, prepareErr)
@@ -128,7 +129,13 @@ func (r *serverRun) execute(a *Adapter, m *residentServer, opts agentport.AgentR
 		stopping: r.ctx.Done(), released: make(chan struct{}),
 		started: make(chan string, 1), messages: make(chan rpcMessage, 128), overflow: make(chan struct{}),
 	}
-	s, t, cfg, err := r.prepareThread(setup, a, m, opts, prepared.Instructions, box)
+	s, t, cfg, err := r.prepareThread(setup, m, opts, prepared.Instructions, box)
+	// 只在准备会话时重新连接，任务提交后不能重发 turn/start。
+	if errors.Is(err, errServerClosed) && setup.Err() == nil {
+		trace.attempt++
+		setup = context.WithValue(setup, setupTraceKey{}, trace)
+		s, t, cfg, err = r.prepareThread(setup, m, opts, prepared.Instructions, box)
+	}
 	if err != nil {
 		return err
 	}

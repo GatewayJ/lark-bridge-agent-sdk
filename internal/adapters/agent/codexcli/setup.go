@@ -11,9 +11,10 @@ import (
 
 type setupTraceKey struct{}
 type setupTrace struct {
-	logger  Logger
-	runID   string
-	attempt int
+	logger     Logger
+	runID      string
+	attempt    int
+	rpcAttempt int
 }
 
 func recordSetup(ctx context.Context, stage string, start time.Time, requestID int, err error) {
@@ -24,6 +25,7 @@ func recordSetup(ctx context.Context, stage string, start time.Time, requestID i
 	fields := map[string]any{"runId": trace.runID, "stage": stage, "durationMs": time.Since(start).Milliseconds(), "attempt": trace.attempt}
 	if requestID != 0 {
 		fields["requestId"] = requestID
+		fields["rpcAttempt"] = max(1, trace.rpcAttempt)
 	}
 	if err != nil {
 		fields["timeout"] = errors.Is(err, context.DeadlineExceeded)
@@ -50,27 +52,17 @@ func setupError(stage string, err error) error {
 	return fmt.Errorf("Codex 初始化在 %s 阶段失败 (%w)", stage, err)
 }
 
-// 此处只准备会话。任务提交后，重新连接也不能重发 turn/start。
-func (r *serverRun) prepareThread(ctx context.Context, a *Adapter, m *residentServer, opts agentport.AgentRunOptions, instructions string, box *turnInbox) (*appServer, *serverThread, threadConfig, error) {
-	var cfg threadConfig
-	for attempt := 1; ; attempt++ {
-		setup := context.WithValue(ctx, setupTraceKey{}, setupTrace{a.loggerSnapshot(), opts.RunID, attempt})
-		start := time.Now()
-		s, err := m.connection(setup)
-		recordSetup(setup, "connection", start, 0, err)
-		if err != nil {
-			return nil, nil, cfg, setupError("connection", err)
-		}
-		cfg, err = s.config(setup, opts, instructions)
-		var t *serverThread
-		if err == nil {
-			t, err = s.attach(setup, opts.ThreadID, cfg, r.compact, box)
-		}
-		if err == nil {
-			return s, t, cfg, nil
-		}
-		if attempt >= 2 || !errors.Is(err, errServerClosed) || ctx.Err() != nil {
-			return nil, nil, cfg, err
-		}
+func (r *serverRun) prepareThread(ctx context.Context, m *residentServer, opts agentport.AgentRunOptions, instructions string, box *turnInbox) (*appServer, *serverThread, threadConfig, error) {
+	start := time.Now()
+	s, err := m.connection(ctx)
+	recordSetup(ctx, "connection", start, 0, err)
+	if err != nil {
+		return nil, nil, threadConfig{}, setupError("connection", err)
 	}
+	cfg, err := s.config(ctx, opts, instructions, 2)
+	if err != nil {
+		return nil, nil, cfg, err
+	}
+	t, err := s.attach(ctx, opts.ThreadID, cfg, r.compact, box)
+	return s, t, cfg, err
 }

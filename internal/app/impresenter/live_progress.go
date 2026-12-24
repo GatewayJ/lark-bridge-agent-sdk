@@ -93,6 +93,10 @@ func (p *liveProgress) run(ctx context.Context, input Input) {
 				if input.OnProgressError != nil {
 					input.OnProgressError(ctx, err)
 				}
+				if markdown.messageID != "" || card.messageID != "" {
+					// 保留已发送的消息，任务结束时仍需清除运行状态。
+					<-ctx.Done()
+				}
 				return
 			}
 			if !notified && (card.messageID != "" || markdown.messageID != "") {

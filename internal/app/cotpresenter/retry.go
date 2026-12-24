@@ -7,16 +7,17 @@ import (
 	"time"
 )
 
-// 只有确认请求没有发出或被服务端明确拒绝时，才能重新创建消息或追加事件。
-type unsentError struct{ error }
+type retryableError struct{ error }
 
-func (e unsentError) Unwrap() error        { return e.error }
-func (e unsentError) SafeToRetryCOT() bool { return true }
-func Unsent(err error) error {
+func (e retryableError) Unwrap() error        { return e.error }
+func (e retryableError) SafeToRetryCOT() bool { return true }
+
+// Retryable 标记当前操作可以安全重试。创建和追加仅允许确认尚未发送或明确被拒绝的请求。
+func Retryable(err error) error {
 	if err == nil {
 		return nil
 	}
-	return unsentError{err}
+	return retryableError{err}
 }
 
 type attemptKey struct{}

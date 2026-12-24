@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -125,7 +126,7 @@ func (c tracedHTTPClient) Do(req *http.Request) (*http.Response, error) {
 		GotFirstResponseByte: func() { end("firstByte") },
 	}
 	resp, err := c.client.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
-	elapsed := time.Since(start)
+	headersAt := time.Now()
 	// DNS 和拨号回调可能在请求返回后继续运行。
 	mu.Lock()
 	snapshot := make(map[string]any, len(fields)+4)
@@ -138,30 +139,75 @@ func (c tracedHTTPClient) Do(req *http.Request) (*http.Response, error) {
 	}
 	beforeConn := !connected && !wrote && (phase == "dns" || phase == "connect" || phase == "tls")
 	mu.Unlock()
-	snapshot["durationMs"] = elapsed.Milliseconds()
+	status := 0
 	if resp != nil {
-		snapshot["status"] = resp.StatusCode
+		status = resp.StatusCode
+		snapshot["status"] = status
 	}
-	failed := err != nil || resp != nil && resp.StatusCode >= 400
-	if err != nil {
-		var n net.Error
-		snapshot["timeout"] = errors.As(err, &n) && n.Timeout()
-	}
-	if failed || attempt > 1 || elapsed >= 2*time.Second {
-		if logger := c.diagnostics.currentLogger(); logger != nil {
-			if failed {
-				logger.Warn("lark.http.failed", snapshot)
-			} else {
-				logger.Info("lark.http.completed", snapshot)
-			}
-		}
+	// HTTP 客户端收到响应头就会返回，SDK 随后读取正文。
+	if err == nil && resp != nil && resp.Body != nil && resp.Body != http.NoBody {
+		resp.Body = &tracedResponseBody{ReadCloser: resp.Body, finish: func(readErr error) {
+			snapshot["bodyMs"] = time.Since(headersAt).Milliseconds()
+			snapshot["stage"] = "body"
+			c.logResult(snapshot, start, attempt, status, readErr)
+		}}
+	} else {
+		c.logResult(snapshot, start, attempt, status, err)
 	}
 	// SDK 会将超时转换为只含文字的错误。仅在连接尚未建立时保留安全重试标记。
 	cotRequest := operation == "cot" || operation == "cot.complete"
 	if err != nil && beforeConn && cotRequest && temporaryConnectionError(err) {
-		return resp, appcot.Unsent(err)
+		return resp, appcot.Retryable(err)
 	}
 	return resp, err
+}
+
+type tracedResponseBody struct {
+	io.ReadCloser
+	once   sync.Once
+	finish func(error)
+}
+
+func (b *tracedResponseBody) Read(buf []byte) (int, error) {
+	n, err := b.ReadCloser.Read(buf)
+	if err != nil {
+		b.once.Do(func() {
+			if err == io.EOF {
+				b.finish(nil)
+			} else {
+				b.finish(err)
+			}
+		})
+	}
+	return n, err
+}
+
+func (b *tracedResponseBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(func() { b.finish(err) })
+	return err
+}
+
+func (c tracedHTTPClient) logResult(fields map[string]any, start time.Time, attempt, status int, err error) {
+	elapsed := time.Since(start)
+	failed := err != nil || status >= 400
+	if !failed && attempt == 1 && elapsed < 2*time.Second {
+		return
+	}
+	logger := c.diagnostics.currentLogger()
+	if logger == nil {
+		return
+	}
+	fields["durationMs"] = elapsed.Milliseconds()
+	if err != nil {
+		var n net.Error
+		fields["timeout"] = errors.As(err, &n) && n.Timeout()
+	}
+	if failed {
+		logger.Warn("lark.http.failed", fields)
+	} else {
+		logger.Info("lark.http.completed", fields)
+	}
 }
 
 func temporaryConnectionError(err error) bool {

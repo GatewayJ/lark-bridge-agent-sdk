@@ -229,7 +229,7 @@ token counts. `run.intake` measures intake wait and context construction.
 `run.started` separates worker pool wait, preparation, and process launch.
 `run.first_output` measures time from submission to first output.
 `run.delivery` measures elapsed time from the oldest queued message through
-reply handling. The final reply waits up to 200 ms for progress completion.
+reply handling.
 
 Existing history keeps earlier prompt copies until native history compaction.
 Use `/compact` in an existing Codex conversation when needed. Protocol reads add

@@ -77,10 +77,7 @@ func retryableDeliveryError(err error) bool {
 	if errors.Is(err, context.Canceled) {
 		return false
 	}
-	var clientTimeout *larkcore.ClientTimeoutError
-	var serverTimeout *larkcore.ServerTimeoutError
-	var dialFailure *larkcore.DialFailedError
-	if errors.As(err, &clientTimeout) || errors.As(err, &serverTimeout) || errors.As(err, &dialFailure) {
+	if retryableSDKError(err) {
 		return true
 	}
 	var network net.Error
@@ -89,4 +86,11 @@ func retryableDeliveryError(err error) bool {
 	}
 	var api *OAPIError
 	return errors.As(err, &api) && api.Code == 99991400
+}
+
+func retryableSDKError(err error) bool {
+	var clientTimeout *larkcore.ClientTimeoutError
+	var serverTimeout *larkcore.ServerTimeoutError
+	var dialFailure *larkcore.DialFailedError
+	return errors.As(err, &clientTimeout) || errors.As(err, &serverTimeout) || errors.As(err, &dialFailure)
 }
