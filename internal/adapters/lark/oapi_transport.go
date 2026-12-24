@@ -70,6 +70,8 @@ func (e *OAPIError) Error() string {
 	return fmt.Sprintf("%s API error: %d %s", e.Operation, e.Code, e.Message)
 }
 
+func (e *OAPIError) SafeToRetryCOT() bool { return e.Code == 99991400 }
+
 type OAPITransportOptions struct {
 	AppID     string
 	AppSecret string
@@ -98,12 +100,14 @@ type OAPITransportOptions struct {
 	EnableSDKChatQueue bool
 	LanguagePriority   []string
 
+	diagnostics   *httpDiagnostics
 	channel       oapiChannel
 	ingressSocket ingressSocket
 	now           func() time.Time
 }
 
 type OAPITransport struct {
+	diagnostics *httpDiagnostics
 	chatTypes   chatTypes
 	lifecycleMu sync.Mutex
 	mu          sync.Mutex
@@ -146,6 +150,7 @@ type oapiChannel interface {
 }
 
 func NewOAPITransport(options OAPITransportOptions) (*OAPITransport, error) {
+	options.diagnostics = &httpDiagnostics{}
 	client := options.Client
 	wsClient := options.WSClient
 	channel := options.channel
@@ -192,6 +197,7 @@ func NewOAPITransport(options OAPITransportOptions) (*OAPITransport, error) {
 		now = time.Now
 	}
 	return &OAPITransport{
+		diagnostics:   options.diagnostics,
 		client:        client,
 		wsClient:      wsClient,
 		channel:       channel,
@@ -223,7 +229,7 @@ func newOAPIClient(options OAPITransportOptions) *larksdk.Client {
 	}
 	opts := []larksdk.ClientOptionFunc{
 		larksdk.WithReqTimeout(reqTimeout),
-		larksdk.WithHttpClient(httpClient),
+		larksdk.WithHttpClient(tracedHTTPClient{httpClient, options.diagnostics}),
 	}
 	if domain := oapiDomain(options); domain != "" {
 		opts = append(opts, larksdk.WithOpenBaseUrl(domain))
@@ -249,6 +255,7 @@ func newOAPIClient(options OAPITransportOptions) *larksdk.Client {
 func newOAPIWSClient(options OAPITransportOptions) *larkws.Client {
 	opts := []larkws.ClientOption{
 		larkws.WithEventHandler(larkdispatcher.NewEventDispatcher("", "")),
+		larkws.WithHttpClient(tracedHTTPClient{&http.Client{Timeout: 10 * time.Second}, options.diagnostics}),
 	}
 	if domain := oapiDomain(options); domain != "" {
 		opts = append(opts, larkws.WithDomain(domain))
@@ -720,9 +727,20 @@ func (t *OAPITransport) CompleteMessageCOT(ctx context.Context, req appcot.Compl
 		SupportedAccessTokenTypes: []larkcore.AccessTokenType{larkcore.AccessTokenTypeTenant},
 	})
 	if err != nil {
+		if retryableSDKError(err) {
+			return appcot.Retryable(err)
+		}
 		return err
 	}
-	return checkOAPIRawCode("complete message COT", resp.RawBody)
+	err = checkOAPIRawCode("complete message COT", resp.RawBody)
+	var api *OAPIError
+	if errors.As(err, &api) && api.Code == 10001 && strings.HasSuffix(strings.TrimSpace(api.Message), "CompleteCOT: already in terminal status") {
+		if logger := t.diagnostics.currentLogger(); logger != nil {
+			logger.Info("lark.cot.already_completed", map[string]any{"code": api.Code})
+		}
+		return nil
+	}
+	return err
 }
 
 func (t *OAPITransport) CreateCard(ctx context.Context, card map[string]any) (string, error) {

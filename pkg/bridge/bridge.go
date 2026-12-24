@@ -382,6 +382,9 @@ func buildBridgeRuntimeAdapter(opts Options, client *Client, paths apppaths.Path
 		return larkRuntimeAdapter{adapter: opts.LarkAdapter}, opts.LarkAdapter, BridgeModeLark, nil
 	}
 	if opts.LarkTransport != nil {
+		if transport, ok := opts.LarkTransport.(*OAPILarkTransport); ok && transport != nil {
+			transport.inner.SetHTTPLogger(opts.Logger)
+		}
 		intake := opts.LarkIntake
 		cardActions := opts.LarkCardActions
 		if intake == nil && client != nil {

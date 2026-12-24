@@ -3,11 +3,21 @@ package impresenter
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/cardrender"
 )
 
 const markdownSettleAttempts = 2
+
+// 为更新失败后的新消息保留发送时间，包括调用方设置了较短时限的情况。
+func markdownEditContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	limit := 4 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(deadline)/3)
+	}
+	return context.WithTimeout(ctx, limit)
+}
 
 // markdownStreamState keeps each Feishu message as a non-overlapping segment
 // of the run. Feishu caps edits per message, so a long run must continue in a
@@ -79,7 +89,9 @@ func (s *markdownStreamState) update(ctx context.Context, input Input, state car
 		}
 		body = "_（未返回内容）_"
 	}
-	if err := updater.UpdateMessage(ctx, UpdateMessageRequest{
+	edit, cancel := markdownEditContext(ctx)
+	defer cancel()
+	if err := updater.UpdateMessage(edit, UpdateMessageRequest{
 		MessageID: s.messageID,
 		Content:   MessageContent{Markdown: body},
 	}); err != nil {
@@ -135,7 +147,9 @@ func (s *markdownStreamState) sendFallback(ctx context.Context, input Input, sta
 		settleMarkdownMessage(ctx, input, s.messageID, markdownStateDelta(s.segmentBase, state))
 		return nil
 	}
-	settleMarkdownMessage(ctx, input, s.messageID, markdownStateDelta(s.segmentBase, s.published))
+	edit, cancel := markdownEditContext(ctx)
+	settleMarkdownMessage(edit, input, s.messageID, markdownStateDelta(s.segmentBase, s.published))
+	cancel()
 	_, err := sendMarkdownBody(ctx, input, body)
 	return err
 }
@@ -162,7 +176,7 @@ func settleMarkdownMessage(ctx context.Context, input Input, messageID string, s
 	if strings.TrimSpace(body) == "" {
 		return
 	}
-	for attempt := 0; attempt < markdownSettleAttempts; attempt++ {
+	for attempt := 0; attempt < markdownSettleAttempts && ctx.Err() == nil; attempt++ {
 		if updater.UpdateMessage(ctx, UpdateMessageRequest{
 			MessageID: messageID,
 			Content:   MessageContent{Markdown: body},

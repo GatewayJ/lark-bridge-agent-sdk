@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"testing"
+	"time"
 )
 
 func TestPromptContextMaxBytes(t *testing.T) {
@@ -26,5 +27,18 @@ func TestPromptContextMaxBytes(t *testing.T) {
 				t.Fatalf("got %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCodexSetupTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		in   any
+		want time.Duration
+	}{
+		{nil, 0}, {-1, 0}, {math.Inf(1), 0}, {float64(60), time.Minute}, {json.Number("180"), 3 * time.Minute}, {99999, time.Hour},
+	} {
+		if got := CodexSetupTimeout(map[string]any{"codexSetupTimeoutSeconds": tc.in}); got != tc.want {
+			t.Errorf("%v: %v", tc.in, got)
+		}
 	}
 }

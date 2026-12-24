@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	appcardkit "github.com/GatewayJ/lark-bridge-agent-sdk/internal/app/cardkit"
@@ -1038,47 +1039,59 @@ func (i *managedLarkIntake) presentRun(ctx context.Context, input managedPresent
 		InputPreview:    input.InputPreview,
 	})
 	notifyFallback := func(ctx context.Context) {
-		fields := map[string]any{"phase": "cot.fallback", "chatId": input.ChatID, "runId": input.RunID}
-		i.recordError(ctx, fmt.Errorf("COT process messages unavailable: %s", publisher.DegradedReason()), fields)
-		if err := i.sendMarkdown(ctx, input.ChatID, "COT 过程消息不可用，已恢复普通消息展示。", fromPresenterSendOptions(input.Options)); err != nil {
+		notice, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if err := i.sendMarkdown(notice, input.ChatID, "COT 过程消息不可用，已恢复普通消息展示。", fromPresenterSendOptions(input.Options)); err != nil && ctx.Err() == nil {
 			i.recordError(ctx, err, map[string]any{"phase": "cot.fallback_notice", "chatId": input.ChatID, "runId": input.RunID})
 		}
 	}
-	startCtx, cancelStart := context.WithTimeout(ctx, 3*time.Second)
-	started := publisher.Start(startCtx)
-	cancelStart()
-	if !started {
-		notifyFallback(ctx)
-		return appimpresenter.Present(ctx, appimpresenter.Input{
-			Run:               input.Run,
-			Channel:           channel,
-			ChatID:            input.ChatID,
-			Options:           input.Options,
-			ReplyMode:         input.ReplyMode,
-			HideToolCalls:     input.HideToolCalls,
-			CardRollover:      i.cardRollover,
-			IdleTimeout:       input.IdleTimeout,
-			RenderOptions:     input.RenderOptions,
-			PrivateChat:       input.PrivateChat,
-			OnUserActionError: actionError,
-			OnProgressError:   progressError,
-			SendAgentCard:     input.SendAgentCard,
-		})
-	}
 	fanoutCtx, cancelFanout := context.WithCancel(ctx)
 	defer cancelFanout()
-	presenterEvents, cotEvents := splitPresenterEvents(fanoutCtx, input.Run.Events(fanoutCtx))
+	if i.lifecycleCtx != nil {
+		stop := context.AfterFunc(i.lifecycleCtx, cancelFanout)
+		defer stop()
+	}
+	createCtx, cancelCreate := context.WithCancel(fanoutCtx)
+	defer cancelCreate()
+	presenterEvents, cotEvents := splitPresenterEvents(fanoutCtx, input.Run.Events(fanoutCtx), publisher)
+	var logOnce sync.Once
+	logFailure := func(ctx context.Context) {
+		if publisher.Disabled() && ctx.Err() == nil {
+			logOnce.Do(func() {
+				i.recordError(ctx, fmt.Errorf("COT process messages unavailable: %s", publisher.DegradedReason()), map[string]any{"phase": "cot.fallback", "chatId": input.ChatID, "runId": input.RunID})
+			})
+		}
+	}
+	var succeeded atomic.Bool
 	cotDone := make(chan struct{})
 	if !i.startManagedTask(func(_ context.Context) {
 		defer close(cotDone)
-		if err := appcot.ConsumeEvents(fanoutCtx, cotEvents, publisher, input.COTMessages); err != nil {
+		if !publisher.Start(createCtx) {
+			logFailure(createCtx)
+			return
+		}
+		defer logFailure(fanoutCtx)
+		var err error
+		if createCtx.Err() != nil {
+			// 最终回复已经开始发送，只关闭延迟创建的进度消息。
+			reason := "error"
+			if succeeded.Load() {
+				reason = "done"
+			}
+			closeCtx, stop := context.WithTimeout(context.WithoutCancel(fanoutCtx), 5*time.Second)
+			defer stop()
+			err = publisher.Finish(closeCtx, reason)
+		} else {
+			err = appcot.ConsumeEvents(fanoutCtx, cotEvents, publisher, input.COTMessages)
+		}
+		if err != nil {
 			i.recordError(fanoutCtx, err, map[string]any{"phase": "cot.complete", "runId": input.RunID})
 		}
 	}) {
 		close(cotDone)
 		return appcardrender.RunState{}, context.Canceled
 	}
-	state, err := appimpresenter.Present(ctx, appimpresenter.Input{
+	state, err := appimpresenter.Present(fanoutCtx, appimpresenter.Input{
 		Run:               presenterEventRun{events: presenterEvents, stopper: input.Run},
 		Channel:           channel,
 		ChatID:            input.ChatID,
@@ -1095,18 +1108,23 @@ func (i *managedLarkIntake) presentRun(ctx context.Context, input managedPresent
 		OnProgressError:   progressError,
 		SendAgentCard:     input.SendAgentCard,
 		ResumeProgress:    publisher.Degraded(),
-		OnResumeProgress:  notifyFallback,
-		BeforeFinal: func(ctx context.Context, _ appcardrender.RunState) error {
-			select {
-			case <-cotDone:
-			case <-time.After(200 * time.Millisecond):
-				i.recordInfo(ctx, "cot.final_wait_timeout", map[string]any{"runId": input.RunID})
-			case <-ctx.Done():
-				return ctx.Err()
-			}
+		OnResumeProgress:  logFailure,
+		OnProgressStarted: notifyFallback,
+		BeforeFinal: func(_ context.Context, state appcardrender.RunState) error {
+			succeeded.Store(state.Status == appcardrender.StatusSucceeded)
+			// 结束创建重试，已发出的请求在自己的时限内等待消息标识。
+			time.AfterFunc(200*time.Millisecond, cancelCreate)
 			return nil
 		},
+		StartProgressTask: func(fn func()) bool { return i.startManagedTask(func(context.Context) { fn() }) },
 	})
+	// 最终回复已经发送。只给结束进度消息保留短暂的清理时间。
+	select {
+	case <-cotDone:
+	case <-time.After(200 * time.Millisecond):
+		i.recordInfo(ctx, "cot.final_wait_timeout", map[string]any{"runId": input.RunID})
+	case <-ctx.Done():
+	}
 	return state, err
 }
 
@@ -2265,9 +2283,9 @@ func managedPromptAttachments(attachments []appmedia.NormalizedAttachment) []Bri
 	return out
 }
 
-func splitPresenterEvents(ctx context.Context, source <-chan agentport.AgentEvent) (<-chan agentport.AgentEvent, <-chan agentport.AgentEvent) {
+func splitPresenterEvents(ctx context.Context, source <-chan agentport.AgentEvent, publisher *appcot.Publisher) (<-chan agentport.AgentEvent, <-chan agentport.AgentEvent) {
 	first := make(chan agentport.AgentEvent, 32)
-	second := make(chan agentport.AgentEvent, 32)
+	second := make(chan agentport.AgentEvent, 256)
 	go func() {
 		defer close(first)
 		defer close(second)
@@ -2282,8 +2300,13 @@ func splitPresenterEvents(ctx context.Context, source <-chan agentport.AgentEven
 				if !sendPresenterEvent(ctx, first, event) {
 					return
 				}
-				if !sendPresenterEvent(ctx, second, event) {
-					return
+				if event.Type == agentport.EventUsage || event.Type == agentport.EventSystem || publisher.Disabled() {
+					continue
+				}
+				select {
+				case second <- event:
+				default:
+					publisher.Disable("CoT 等待处理的事件过多")
 				}
 			}
 		}

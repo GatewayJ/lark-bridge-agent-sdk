@@ -18,11 +18,28 @@ type threadConfig struct {
 	effort       string
 }
 
-func (s *appServer) config(ctx context.Context, opts agentport.AgentRunOptions, instructions string) (threadConfig, error) {
+func (s *appServer) config(ctx context.Context, opts agentport.AgentRunOptions, instructions string, maxAttempts int) (threadConfig, error) {
 	cfg := threadConfig{cwd: opts.CWD, model: opts.Model}
-	query, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	data, err := s.call(query, "config/read", map[string]any{"cwd": opts.CWD, "includeLayers": false})
+	var data json.RawMessage
+	var err error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		query, cancel := context.WithTimeout(ctx, 3*time.Second)
+		if trace, ok := ctx.Value(setupTraceKey{}).(setupTrace); ok {
+			trace.rpcAttempt = attempt
+			query = context.WithValue(query, setupTraceKey{}, trace)
+		}
+		data, err = s.call(query, "config/read", map[string]any{"cwd": opts.CWD, "includeLayers": false})
+		cancel()
+		if ctx.Err() != nil {
+			return cfg, setupError("config/read", ctx.Err())
+		}
+		if errors.Is(err, errServerClosed) {
+			return cfg, setupError("config/read", err)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			break
+		}
+	}
 	var resp struct {
 		Config *struct {
 			Model        string
@@ -37,13 +54,15 @@ func (s *appServer) config(ctx context.Context, opts agentport.AgentRunOptions, 
 			cfg.model = resp.Config.Model
 		}
 	} else if ctx.Err() != nil {
-		return cfg, ctx.Err()
+		return cfg, setupError("config/read", ctx.Err())
 	}
 	// An omitted model on resume retains the last override, even after
 	// app-server restarts. Only a new thread can resolve it implicitly.
 	if cfg.model == "" && opts.ThreadID != "" {
 		cfg.model, err = s.defaultModel(ctx)
-		return cfg, err
+		if err != nil {
+			return cfg, setupError("model/list", err)
+		}
 	}
 	return cfg, nil
 }
@@ -57,7 +76,8 @@ func (a *Adapter) Models(ctx context.Context, cwd string) agentport.ModelCatalog
 	if err != nil {
 		return agentport.ModelCatalog{}
 	}
-	cfg, _ := s.config(ctx, agentport.AgentRunOptions{CWD: cwd}, "")
+	// 模型查询共用 4 秒时限，读取配置后要给 model/list 保留时间。
+	cfg, _ := s.config(ctx, agentport.AgentRunOptions{CWD: cwd}, "", 1)
 	catalog, err := s.listModels(ctx, false)
 	if err != nil {
 		return agentport.ModelCatalog{DefaultModel: cfg.model, ConfiguredEffort: cfg.effort}
@@ -308,9 +328,14 @@ func (s *appServer) reserve(ctx context.Context, id string, cfg threadConfig, co
 }
 
 func (s *appServer) attach(ctx context.Context, id string, cfg threadConfig, compact bool, box *turnInbox) (*serverThread, error) {
+	start := time.Now()
 	t, err := s.reserve(ctx, id, cfg, compact, box)
-	if err != nil || !t.lastUsed.IsZero() {
-		return t, err
+	recordSetup(ctx, "thread/reserve", start, 0, err)
+	if err != nil {
+		return nil, setupError("thread/reserve", err)
+	}
+	if !t.lastUsed.IsZero() {
+		return t, nil
 	}
 	method := "thread/start"
 	params := map[string]any{"cwd": cfg.cwd, "sandbox": permissions.CodexSandboxDangerFullAccess, "approvalPolicy": "never"}
@@ -341,7 +366,7 @@ func (s *appServer) attach(ctx context.Context, id string, cfg threadConfig, com
 	defer s.mu.Unlock()
 	if err != nil {
 		s.removeThread(t)
-		return nil, err
+		return nil, setupError(method, err)
 	}
 	if id == "" {
 		if s.threads[result.Thread.ID] != nil {

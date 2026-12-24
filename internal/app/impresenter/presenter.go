@@ -112,8 +112,10 @@ type Input struct {
 	BeforeFinal       func(context.Context, cardrender.RunState) error
 	// ResumeProgress restores ordinary progress rendering if a separate process
 	// presenter fails. OnResumeProgress runs once before the restored output.
-	ResumeProgress   <-chan struct{}
-	OnResumeProgress func(context.Context)
+	ResumeProgress    <-chan struct{}
+	OnResumeProgress  func(context.Context)
+	StartProgressTask func(func()) bool
+	OnProgressStarted func(context.Context)
 }
 
 // CardRolloverPolicy controls when a streaming card continues in a new
@@ -167,12 +169,25 @@ func Present(ctx context.Context, input Input) (cardrender.RunState, error) {
 			input.DeferUntilDone = true
 		}
 	}
+	var progress *liveProgress
+	defer func() {
+		if progress != nil {
+			progress.cancel()
+		}
+	}()
 	resumeProgress := func(live bool) error {
 		input.ResumeProgress = nil
-		input.FinalAnswerOnly = false
 		if input.OnResumeProgress != nil {
 			input.OnResumeProgress(ctx)
 		}
+		if input.StartProgressTask != nil && separateFinal {
+			if live {
+				progress = startLiveProgress(ctx, input)
+				progress.update(cardrender.Reduce(state, cardrender.Event{Type: cardrender.EventSystem}))
+			}
+			return nil
+		}
+		input.FinalAnswerOnly = false
 		if live && input.DeferUntilDone {
 			input.DeferUntilDone = false
 			if err := startProgress(); err != nil {
@@ -215,7 +230,17 @@ func Present(ctx context.Context, input Input) (cardrender.RunState, error) {
 			idleC = idleTimer.C
 		}
 		armIdleTimer()
+		resumeSignal := input.ResumeProgress
+		resumePending := false
+		var queued int
 		for {
+			if resumePending && queued == 0 {
+				resumePending = false
+				if err := resumeProgress(true); err != nil {
+					stopIdleTimer()
+					return state, err
+				}
+			}
 			select {
 			case <-ctx.Done():
 				stopIdleTimer()
@@ -224,14 +249,18 @@ func Present(ctx context.Context, input Input) (cardrender.RunState, error) {
 				idleFired = true
 				stopRunAfterIdle(input.Run)
 				goto done
-			case <-input.ResumeProgress:
-				if err := resumeProgress(true); err != nil {
-					stopIdleTimer()
-					return state, err
-				}
+			case <-resumeSignal:
+				// 最后一批 CoT 更新可能在结束事件进入队列后失败。
+				// 处理通知到达时已排队的事件，再决定是否需要发送进度消息。
+				resumeSignal = nil
+				resumePending = true
+				queued = len(events)
 			case event, ok := <-events:
 				if !ok {
 					goto done
+				}
+				if queued > 0 {
+					queued--
 				}
 				trackToolFlight(inFlightTools, event)
 				if event.Type == agentport.EventUserAction {
@@ -251,9 +280,10 @@ func Present(ctx context.Context, input Input) (cardrender.RunState, error) {
 				if separateFinal {
 					progressState = progressOnlyState(state)
 				}
-				if separateFinal && !isActive(state) {
+				if !isActive(state) {
 					goto done
 				}
+				progress.update(state)
 				if !input.DeferUntilDone && shouldStreamCardUpdate(input, cardStream.messageID, lastCardUpdate) {
 					if err := cardStream.flush(ctx, input); err == nil {
 						lastCardUpdate = time.Now()
@@ -265,9 +295,6 @@ func Present(ctx context.Context, input Input) (cardrender.RunState, error) {
 					} else if markdownStream.messageID != "" {
 						markdownUpdateFailed = true
 					}
-				}
-				if !isActive(state) {
-					goto done
 				}
 			}
 		}
@@ -281,6 +308,7 @@ func Present(ctx context.Context, input Input) (cardrender.RunState, error) {
 			state = cardrender.FinalizeIfRunning(state)
 		}
 	}
+	progress.finish(state)
 	if input.BeforeFinal != nil {
 		if err := input.BeforeFinal(ctx, state); err != nil {
 			return state, err
@@ -307,6 +335,8 @@ func Present(ctx context.Context, input Input) (cardrender.RunState, error) {
 		cardStream = newCardStreamState(state)
 		markdownStream = newMarkdownStreamState()
 	}
+	ctx, cancelFinal := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelFinal()
 	metadata := make(map[string]any, len(input.Options.Metadata)+1)
 	for key, value := range input.Options.Metadata {
 		metadata[key] = value
@@ -510,7 +540,7 @@ func progressOnlyState(state cardrender.RunState) cardrender.RunState {
 	filtered := state
 	filtered.Blocks = make([]cardrender.Block, 0, len(state.Blocks))
 	for _, block := range state.Blocks {
-		if block.Kind == cardrender.BlockText && block.Phase == cardrender.TextFinalAnswer {
+		if block.Kind == cardrender.BlockText && block.Phase != cardrender.TextCommentary {
 			continue
 		}
 		filtered.Blocks = append(filtered.Blocks, block)

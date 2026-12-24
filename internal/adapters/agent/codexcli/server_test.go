@@ -28,7 +28,7 @@ func TestServerPeer(t *testing.T) {
 	counter := 0
 	turns := map[string]string{}
 	profile := os.Getenv("LARK_CHANNEL_PROFILE")
-	var blockedID int
+	var blockedID, configReads int
 	for input.Scan() {
 		var req struct {
 			ID     int
@@ -63,12 +63,28 @@ func TestServerPeer(t *testing.T) {
 				"supportedReasoningEfforts": []map[string]string{{"reasoningEffort": "medium"}, {"reasoningEffort": "ultra"}},
 			}}})
 		case "config/read":
+			configReads++
+			if profile == "config-unavailable" || profile == "config-retry" && configReads == 1 {
+				continue
+			}
 			if profile == "no-default" {
 				reply(map[string]any{"config": map[string]string{"developer_instructions": "user-rule"}})
 				continue
 			}
 			reply(map[string]any{"config": map[string]string{"model": "profile-default", "developer_instructions": "user-rule"}})
 		case "thread/start", "thread/resume":
+			if profile == "slow-setup" {
+				continue
+			}
+			if profile == "crash-once" {
+				marker := filepath.Join(p.CWD, "first-setup")
+				if _, err := os.Stat(marker); os.IsNotExist(err) {
+					if os.WriteFile(marker, []byte("1"), 0600) != nil {
+						os.Exit(12)
+					}
+					os.Exit(11)
+				}
+			}
 			if p.ApprovalPolicy != "never" || p.Sandbox != "danger-full-access" || p.CWD == "" || !strings.HasPrefix(p.DeveloperInstructions, "user-rule\n\n# lark-channel-bridge") {
 				os.Exit(4)
 			}
