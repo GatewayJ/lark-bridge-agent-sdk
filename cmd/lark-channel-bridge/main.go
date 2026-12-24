@@ -3033,6 +3033,7 @@ func buildStartClient(cfg configstore.RuntimeConfig, paths apppaths.Paths, larkE
 		ignoreRules := codex.IgnoreRules
 		client, err := bridge.NewCodexClient(bridge.CodexClientOptions{
 			Binary:                codex.BinaryPath,
+			SetupTimeout:          profile.CodexSetupTimeout(cfg.Preferences),
 			ProfileStateDir:       paths.ProfileDir,
 			DefaultWorkingDir:     defaultWorkingDir,
 			MaxProcesses:          profile.MaxConcurrentRuns(cfg.Preferences),

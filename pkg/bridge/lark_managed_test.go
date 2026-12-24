@@ -647,7 +647,7 @@ func TestManagedLarkIntakePresentRunPublishesCOTAndFinalOnlyReply(t *testing.T) 
 	}
 }
 
-func TestManagedLarkIntakePresentRunSendsCOTDegradedNoticeAndFinalReply(t *testing.T) {
+func TestManagedLarkIntakeFinalFlushFailureSendsOnlyFinalReply(t *testing.T) {
 	transport := NewFakeLarkTransport(LarkBotIdentity{})
 	transport.COTUpdateErr = errors.New("field validation failed")
 	intake := &managedLarkIntake{transport: transport, cotClient: wrapInternalLarkCOTClient(transport)}
@@ -676,13 +676,10 @@ func TestManagedLarkIntakePresentRunSendsCOTDegradedNoticeAndFinalReply(t *testi
 		t.Fatalf("completed COTs = %#v, want error after update failure", completed)
 	}
 	messages := transport.SentMessageSnapshot()
-	if len(messages) != 2 {
-		t.Fatalf("sent messages = %#v, want degraded notice plus final reply", messages)
+	if len(messages) != 1 || messages[0].Options.Metadata["finalDelivery"] != true {
+		t.Fatalf("expected only a final reply: %#v", messages)
 	}
-	if !strings.Contains(messages[0].Content.Markdown, "已恢复普通消息展示") {
-		t.Fatalf("degraded notice = %q", messages[0].Content.Markdown)
-	}
-	final := messages[1].Content.Markdown
+	final := messages[0].Content.Markdown
 	if !strings.Contains(final, "final answer") || strings.Contains(final, "cat document") {
 		t.Fatalf("final reply = %q", final)
 	}
@@ -731,7 +728,7 @@ func TestManagedLarkIntakePresentRunRestoresProgressDuringCOTFailure(t *testing.
 			toolID, toolName := "tool-1", "command_execution"
 			events <- agentport.AgentEvent{Type: agentport.EventToolUse, ID: &toolID, Name: &toolName, Input: map[string]any{"command": "cat document"}}
 			waitForCondition(t, 2*time.Second, func() bool {
-				return len(transport.SentMessageSnapshot()) >= 2 || len(transport.SentCardSnapshot()) >= 1
+				return len(transport.SentMessageSnapshot())+len(transport.SentCardSnapshot()) >= 2
 			})
 			progress, _ := json.Marshal([]any{transport.SentMessageSnapshot(), transport.SentCardSnapshot(), transport.UpdatedMessageSnapshot(), transport.UpdatedCardSnapshot()})
 			if strings.Contains(string(progress), "cat document") == tc.hideTools {
@@ -763,7 +760,10 @@ func TestManagedLarkIntakePresentRunRestoresProgressDuringCOTFailure(t *testing.
 			case <-ctx.Done():
 				t.Fatal("presenter did not finish")
 			}
-			final, _ := json.Marshal([]any{transport.UpdatedMessageSnapshot(), transport.UpdatedCardSnapshot()})
+			waitForCondition(t, 2*time.Second, func() bool {
+				return len(transport.UpdatedMessageSnapshot())+len(transport.UpdatedCardSnapshot()) > 0
+			})
+			final, _ := json.Marshal([]any{transport.SentMessageSnapshot(), transport.SentCardSnapshot(), transport.UpdatedMessageSnapshot(), transport.UpdatedCardSnapshot()})
 			if strings.Count(string(final), "final answer") != 1 {
 				t.Fatalf("final answer not delivered exactly once: %s", final)
 			}
@@ -821,7 +821,7 @@ func TestManagedLarkIntakeCOTCreateFailureRestoresOrdinaryReply(t *testing.T) {
 		t.Fatalf("presentRun returned error: %v", err)
 	}
 	messages := transport.SentMessageSnapshot()
-	if len(messages) != 2 || !strings.Contains(messages[0].Content.Markdown, "已恢复普通消息展示") || !strings.Contains(messages[1].Content.Markdown, "cat document") || !strings.Contains(messages[1].Content.Markdown, "final answer") {
+	if len(messages) != 1 || messages[0].Content.Markdown != "final answer" || messages[0].Options.Metadata["finalDelivery"] != true {
 		t.Fatalf("fallback messages = %#v", messages)
 	}
 }

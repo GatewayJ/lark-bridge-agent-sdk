@@ -69,6 +69,18 @@ func TestServerPeer(t *testing.T) {
 			}
 			reply(map[string]any{"config": map[string]string{"model": "profile-default", "developer_instructions": "user-rule"}})
 		case "thread/start", "thread/resume":
+			if profile == "slow-setup" {
+				continue
+			}
+			if profile == "crash-once" {
+				marker := filepath.Join(p.CWD, "first-setup")
+				if _, err := os.Stat(marker); os.IsNotExist(err) {
+					if os.WriteFile(marker, []byte("1"), 0600) != nil {
+						os.Exit(12)
+					}
+					os.Exit(11)
+				}
+			}
 			if p.ApprovalPolicy != "never" || p.Sandbox != "danger-full-access" || p.CWD == "" || !strings.HasPrefix(p.DeveloperInstructions, "user-rule\n\n# lark-channel-bridge") {
 				os.Exit(4)
 			}

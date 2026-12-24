@@ -115,34 +115,31 @@ func (r *serverRun) finish(err error) {
 }
 
 func (r *serverRun) execute(a *Adapter, m *residentServer, opts agentport.AgentRunOptions) error {
-	setup, cancel := context.WithTimeout(r.ctx, 45*time.Second)
+	setup, cancel := context.WithTimeout(r.ctx, a.setupTimeout)
 	defer cancel()
-	s, err := m.connection(setup)
-	if err != nil {
-		return err
-	}
+	setup = context.WithValue(setup, setupTraceKey{}, setupTrace{a.loggerSnapshot(), opts.RunID, 1})
+	start := time.Now()
 	prepared, prepareErr := a.preparePrompt(opts)
-	cfg, err := s.config(setup, opts, prepared.Instructions)
-	if err != nil {
-		return err
-	}
-	if cfg.instructions == "" && !r.compact {
-		prepared.Prompt = prepared.FallbackInstructions(opts.ThreadID) + "\n\n## user_message\n\n" + prepared.Prompt
+	recordSetup(setup, "prompt", start, 0, prepareErr)
+	if setup.Err() != nil {
+		return setupError("prompt", setup.Err())
 	}
 	box := &turnInbox{
 		stopping: r.ctx.Done(), released: make(chan struct{}),
 		started: make(chan string, 1), messages: make(chan rpcMessage, 128), overflow: make(chan struct{}),
 	}
-	t, err := s.attach(setup, opts.ThreadID, cfg, r.compact, box)
+	s, t, cfg, err := r.prepareThread(setup, a, m, opts, prepared.Instructions, box)
 	if err != nil {
 		return err
 	}
 	defer s.release(t)
+	if cfg.instructions == "" && !r.compact {
+		prepared.Prompt = prepared.FallbackInstructions(opts.ThreadID) + "\n\n## user_message\n\n" + prepared.Prompt
+	}
 	r.threadID = t.id
 	if err := r.ctx.Err(); err != nil {
 		return err
 	}
-	cancel()
 	method := "turn/start"
 	params := map[string]any{"threadId": t.id}
 	if r.compact {
@@ -165,9 +162,12 @@ func (r *serverRun) execute(a *Adapter, m *residentServer, opts agentport.AgentR
 		effort := opts.Effort
 		// A resumed thread retains its previous effort when turn/start omits it.
 		if effort == "" && (opts.ThreadID != "" || opts.Model != "") {
-			query, stop := context.WithTimeout(r.ctx, 3*time.Second)
+			query, stop := context.WithTimeout(setup, 3*time.Second)
 			catalog, _ := s.listModels(query, true)
 			stop()
+			if setup.Err() != nil {
+				return setupError("model/list", setup.Err())
+			}
 			catalog.ConfiguredEffort = cfg.effort
 			_, effort = catalog.Efforts(model)
 		}
@@ -179,6 +179,10 @@ func (r *serverRun) execute(a *Adapter, m *residentServer, opts agentport.AgentR
 			params["model"] = model
 		}
 	}
+	if setup.Err() != nil {
+		return setupError("turn preparation", setup.Err())
+	}
+	cancel()
 	// Ignore replayed notifications while loading the thread. Arm before
 	// sending so even events preceding the turn/start response are retained.
 	s.mu.Lock()

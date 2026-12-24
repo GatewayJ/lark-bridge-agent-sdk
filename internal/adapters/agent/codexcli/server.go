@@ -281,13 +281,15 @@ func (s *appServer) send(ctx context.Context, msg any) error {
 	}
 }
 
-func (s *appServer) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+func (s *appServer) call(ctx context.Context, method string, params any) (raw json.RawMessage, err error) {
+	start := time.Now()
 	reply := make(chan rpcMessage, 1)
 	s.mu.Lock()
 	s.nextID++
 	id := s.nextID
 	s.pending[id] = reply
 	s.mu.Unlock()
+	defer func() { recordSetup(ctx, method, start, id, err) }()
 	defer func() {
 		s.mu.Lock()
 		delete(s.pending, id)

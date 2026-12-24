@@ -320,6 +320,7 @@ func profileBridgeClient(cfg configstore.RuntimeConfig, paths apppaths.Paths, la
 		ignoreRules := codex.IgnoreRules
 		client, err := NewCodexClient(CodexClientOptions{
 			Binary:                codex.BinaryPath,
+			SetupTimeout:          profile.CodexSetupTimeout(cfg.Preferences),
 			ProfileStateDir:       paths.ProfileDir,
 			DefaultWorkingDir:     defaultWorkingDir,
 			MaxProcesses:          profile.MaxConcurrentRuns(cfg.Preferences),

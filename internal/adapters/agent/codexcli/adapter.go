@@ -31,6 +31,7 @@ const (
 )
 
 type Options struct {
+	SetupTimeout          time.Duration
 	Binary                string
 	ProfileStateDir       string
 	PromptContextMaxBytes int
@@ -51,6 +52,7 @@ type Logger interface {
 }
 
 type Adapter struct {
+	setupTimeout          time.Duration
 	history               promptcontext.History
 	resident              *residentServer
 	binary                string
@@ -93,7 +95,11 @@ func New(opts Options) *Adapter {
 		stopGrace = defaultStopGrace
 	}
 
+	if opts.SetupTimeout <= 0 {
+		opts.SetupTimeout = 120 * time.Second
+	}
 	return &Adapter{
+		setupTimeout:          opts.SetupTimeout,
 		binary:                opts.Binary,
 		profileStateDir:       opts.ProfileStateDir,
 		promptContextMaxBytes: opts.PromptContextMaxBytes,

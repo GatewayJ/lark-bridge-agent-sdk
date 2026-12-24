@@ -15,6 +15,7 @@ import (
 const (
 	defaultUpdateThrottle = 600 * time.Millisecond
 	toolOutputMax         = 1200
+	maxPendingEvents      = 512
 )
 
 type PublisherOptions struct {
@@ -45,7 +46,11 @@ type Publisher struct {
 	degraded       chan struct{}
 	buffer         []Event
 	timer          *time.Timer
-	flushing       bool
+	flushing       chan struct{}
+	finishOnce     sync.Once
+	finishErr      error
+	finishing      bool
+	cancelRequest  context.CancelFunc
 }
 
 func NewPublisher(opts PublisherOptions) *Publisher {
@@ -74,12 +79,27 @@ func (p *Publisher) Start(ctx context.Context) bool {
 	if p == nil || p.client == nil {
 		return false
 	}
-	ref, err := p.client.CreateMessageCOT(ctx, CreateRequest{
-		ReceiveID:       p.chatID,
-		OriginMessageID: p.originMessageID,
+	p.mu.Lock()
+	if p.disabled || p.finishing || p.cancelRequest != nil || p.ref.COTID != "" {
+		p.mu.Unlock()
+		return false
+	}
+	create, cancel := context.WithCancel(ctx)
+	p.cancelRequest = cancel
+	p.mu.Unlock()
+	var ref Ref
+	err := retry(create, 3*time.Second, func(request context.Context) error {
+		var err error
+		ref, err = p.client.CreateMessageCOT(request, CreateRequest{
+			ReceiveID:       p.chatID,
+			OriginMessageID: p.originMessageID,
+		})
+		return err
 	})
+	cancel()
+	p.mu.Lock()
+	p.cancelRequest = nil
 	if err != nil || ref.COTID == "" || ref.MessageID == "" {
-		p.mu.Lock()
 		if err != nil {
 			p.disableLocked(err.Error())
 		} else {
@@ -88,7 +108,6 @@ func (p *Publisher) Start(ctx context.Context) bool {
 		p.mu.Unlock()
 		return false
 	}
-	p.mu.Lock()
 	p.ref = ref
 	p.mu.Unlock()
 	p.Enqueue("RUN_STARTED", map[string]any{
@@ -115,9 +134,15 @@ func (p *Publisher) DegradedReason() string {
 	return p.degradedReason
 }
 
-// Degraded closes as soon as COT creation or an update fails.
+// 无法继续发送 CoT 时通知普通消息发送方。
 func (p *Publisher) Degraded() <-chan struct{} {
 	return p.degraded
+}
+
+func (p *Publisher) Disable(reason string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.disableLocked(reason)
 }
 
 func (p *Publisher) disableLocked(reason string) {
@@ -125,6 +150,13 @@ func (p *Publisher) disableLocked(reason string) {
 		return
 	}
 	p.disabled = true
+	if p.timer != nil {
+		p.timer.Stop()
+		p.timer = nil
+	}
+	if p.cancelRequest != nil {
+		p.cancelRequest()
+	}
 	p.degradedReason = reason
 	p.buffer = nil
 	close(p.degraded)
@@ -137,19 +169,21 @@ func (p *Publisher) Enqueue(eventType string, content any) {
 	events, err := boundedEvents(eventType, content, p.now().UnixMilli())
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.disabled || p.ref.COTID == "" || p.ref.MessageID == "" {
+	if p.finishing || p.disabled || p.ref.COTID == "" || p.ref.MessageID == "" {
 		return
 	}
 	if err != nil {
 		p.disableLocked(err.Error())
 		return
 	}
+	if len(events) > maxPendingEvents-len(p.buffer) {
+		p.disableLocked("CoT 事件队列已满")
+		return
+	}
 	p.buffer = append(p.buffer, events...)
-	if p.timer == nil && !p.flushing {
+	if p.timer == nil && p.flushing == nil {
 		p.timer = time.AfterFunc(p.updateThrottle, func() {
-			flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = p.Flush(flushCtx)
+			_ = p.Flush(context.Background())
 		})
 	}
 }
@@ -158,11 +192,37 @@ func (p *Publisher) Finish(ctx context.Context, reason string) error {
 	if p == nil {
 		return nil
 	}
-	p.stopTimer()
-	flushErr := p.Flush(ctx)
+	p.finishOnce.Do(func() { p.finishErr = p.finish(ctx, reason) })
+	return p.finishErr
+}
+
+func (p *Publisher) finish(ctx context.Context, reason string) error {
 	p.mu.Lock()
-	disabled := p.disabled
-	ref := p.ref
+	p.finishing = true
+	if p.timer != nil {
+		p.timer.Stop()
+		p.timer = nil
+	}
+	p.mu.Unlock()
+	// 为关闭 CoT 保留时间。更新请求终止后才能发送关闭请求。
+	flushCtx := ctx
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		reserve := min(2*time.Second, remaining/2)
+		var cancel context.CancelFunc
+		flushCtx, cancel = context.WithDeadline(ctx, deadline.Add(-reserve))
+		defer cancel()
+	}
+	flushErr := p.Flush(flushCtx)
+	if flushErr != nil {
+		p.Disable(flushErr.Error())
+		// 定时任务可能仍在发送更新。等待已经取消的请求返回。
+		if err := p.Flush(ctx); err != nil {
+			return errors.Join(flushErr, err)
+		}
+	}
+	p.mu.Lock()
+	ref, disabled := p.ref, p.disabled
 	p.mu.Unlock()
 	if ref.COTID == "" || ref.MessageID == "" {
 		return nil
@@ -173,16 +233,9 @@ func (p *Publisher) Finish(ctx context.Context, reason string) error {
 	if disabled {
 		reason = "error"
 	}
-	var completeErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if ctx.Err() != nil {
-			return errors.Join(flushErr, ctx.Err())
-		}
-		completeErr = p.client.CompleteMessageCOT(ctx, CompleteRequest{Ref: ref, Reason: reason})
-		if completeErr == nil {
-			break
-		}
-	}
+	completeErr := retry(ctx, 2*time.Second, func(request context.Context) error {
+		return p.client.CompleteMessageCOT(request, CompleteRequest{Ref: ref, Reason: reason})
+	})
 	return errors.Join(flushErr, completeErr)
 }
 
@@ -192,53 +245,50 @@ func (p *Publisher) Flush(ctx context.Context) error {
 	}
 	for {
 		p.mu.Lock()
-		if p.flushing {
+		if pending := p.flushing; pending != nil {
 			p.mu.Unlock()
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(5 * time.Millisecond):
+			case <-pending:
 				continue
 			}
 		}
-		if p.disabled || p.ref.COTID == "" || p.ref.MessageID == "" || len(p.buffer) == 0 {
+		if p.disabled || p.ref.COTID == "" || len(p.buffer) == 0 {
 			p.mu.Unlock()
 			return nil
 		}
-		p.flushing = true
-		ref := p.ref
-		count := min(len(p.buffer), updateEventLimit)
-		events := append([]Event(nil), p.buffer[:count]...)
-		p.buffer = p.buffer[count:]
 		if p.timer != nil {
 			p.timer.Stop()
 			p.timer = nil
 		}
+		// 保留正在发送的事件直到收到确认，后续事件只能追加到队尾。
+		p.flushing = make(chan struct{})
+		batch, cancel := context.WithCancel(ctx)
+		p.cancelRequest = cancel
+		ref := p.ref
+		count := min(len(p.buffer), updateEventLimit)
+		events := append([]Event(nil), p.buffer[:count]...)
 		p.mu.Unlock()
-
-		err := p.client.UpdateMessageCOT(ctx, UpdateRequest{Ref: ref, Events: events})
-
+		err := retry(batch, 5*time.Second, func(request context.Context) error {
+			return p.client.UpdateMessageCOT(request, UpdateRequest{Ref: ref, Events: events})
+		})
+		cancel()
 		p.mu.Lock()
-		p.flushing = false
+		close(p.flushing)
+		p.flushing = nil
+		p.cancelRequest = nil
 		if err != nil {
 			p.disableLocked(err.Error())
-			p.mu.Unlock()
+		} else if !p.disabled {
+			clear(p.buffer[:count])
+			p.buffer = p.buffer[count:]
+		}
+		more := len(p.buffer) > 0
+		p.mu.Unlock()
+		if !more || err != nil {
 			return err
 		}
-		hasMore := len(p.buffer) > 0 && !p.disabled
-		p.mu.Unlock()
-		if !hasMore {
-			return nil
-		}
-	}
-}
-
-func (p *Publisher) stopTimer() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.timer != nil {
-		p.timer.Stop()
-		p.timer = nil
 	}
 }
 
@@ -286,7 +336,7 @@ func ConsumeEvents(ctx context.Context, events <-chan agentport.AgentEvent, publ
 	}
 	finish := func(reason string) error {
 		closeAction()
-		// Closing the progress message may outlive the final answer.
+		// 最终回复发送完成后仍可关闭已经创建的进度消息。
 		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		return publisher.Finish(finishCtx, reason)
@@ -299,6 +349,8 @@ func ConsumeEvents(ctx context.Context, events <-chan agentport.AgentEvent, publ
 			closeText()
 			_ = finish("error")
 			return ctx.Err()
+		case <-publisher.Degraded():
+			return finish("error")
 		case evt, ok := <-events:
 			if !ok {
 				closeReasoning()

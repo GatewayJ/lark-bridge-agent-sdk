@@ -151,7 +151,7 @@ func TestPublisherReturnsCompleteFailure(t *testing.T) {
 	if err := publisher.Finish(context.Background(), "done"); !errors.Is(err, client.completeErr) {
 		t.Fatalf("Finish error = %v", err)
 	}
-	if client.completeAttempts != 3 {
+	if client.completeAttempts != 1 {
 		t.Fatalf("complete attempts = %d", client.completeAttempts)
 	}
 }

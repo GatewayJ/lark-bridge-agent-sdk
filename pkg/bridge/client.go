@@ -37,6 +37,7 @@ func (c *Client) validateProfileAccess(cfg profile.Config) error {
 }
 
 type CodexClientOptions struct {
+	SetupTimeout          time.Duration
 	Binary                string
 	ProfileStateDir       string
 	PromptContextMaxBytes int
@@ -124,6 +125,7 @@ func NewCodexClient(options CodexClientOptions) (*Client, error) {
 		IgnoreUserConfig: options.IgnoreUserConfig,
 	}
 	adapter := codexcli.New(codexcli.Options{
+		SetupTimeout:          options.SetupTimeout,
 		Binary:                options.Binary,
 		ProfileStateDir:       options.ProfileStateDir,
 		PromptContextMaxBytes: options.PromptContextMaxBytes,

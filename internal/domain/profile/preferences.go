@@ -3,6 +3,7 @@ package profile
 import (
 	"encoding/json"
 	"math"
+	"time"
 )
 
 func PromptContextMaxBytes(preferences map[string]any) int {
@@ -54,4 +55,22 @@ func MaxConcurrentRuns(preferences map[string]any) int {
 		return 50
 	}
 	return int(value)
+}
+
+func CodexSetupTimeout(preferences map[string]any) time.Duration {
+	var seconds float64
+	switch raw := preferences["codexSetupTimeoutSeconds"].(type) {
+	case int:
+		seconds = float64(raw)
+	case int64:
+		seconds = float64(raw)
+	case float64:
+		seconds = raw
+	case json.Number:
+		seconds, _ = raw.Float64()
+	}
+	if seconds < 1 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		return 0
+	}
+	return time.Duration(min(seconds, 3600)) * time.Second
 }
